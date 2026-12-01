@@ -1,0 +1,309 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import { _electron } from 'playwright';
+
+const root = resolve(import.meta.dirname, '..');
+const profile = await mkdtemp(join(tmpdir(), 'shiji-ui-'));
+const executablePath = process.env.SHIJI_TEST_EXE;
+const shots = process.env.SHIJI_SCREENSHOTS;
+const electronEnv = { ...process.env, SHIJI_TEST_PROFILE: profile, ELECTRON_ENABLE_LOGGING: '1' };
+let app;
+
+async function eventually(fn, label, timeout = 12_000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = await fn();
+    if (result) return result;
+    await setTimeout(70);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+async function start() {
+  app = await _electron.launch({ executablePath, args: executablePath ? [] : [root], env: electronEnv, cwd: root, timeout: 35_000 });
+  return eventually(() => app.windows().find((window) => window.url().endsWith('#main')), 'main window loaded');
+}
+
+async function protocol(task, action) {
+  const uri = `shiji-desktop://reminder/${task.id}/${action}?revision=${task.revision}`;
+  const program = executablePath ?? await app.evaluate(() => process.execPath);
+  await new Promise((success, fail) => {
+    const child = spawn(program, executablePath ? [uri] : [root, uri], { env: electronEnv, windowsHide: true, cwd: root });
+    child.on('error', fail);
+    child.on('exit', (code) => code === 0 ? success() : fail(new Error(`second instance exited ${code}`)));
+  });
+}
+
+try {
+  let main = await start();
+  const isVisible = (kind) => app.evaluate(({ BrowserWindow }, kind) => BrowserWindow.getAllWindows().some((window) => window.webContents.getURL().endsWith(`#${kind}`) && window.isVisible()), kind);
+  const snapshot = () => main.evaluate(() => window.desktop.snapshot());
+  await main.getByRole('heading', { name: '最近还没有速记' }).waitFor();
+  const defaultHotkeyRegistered = await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Ctrl+Alt+N'));
+  if (process.env.SHIJI_TEST_SHARED_DESKTOP === '1' && !defaultHotkeyRegistered) {
+    await main.getByText('可从托盘速记', { exact: true }).waitFor();
+  } else {
+    assert.equal(defaultHotkeyRegistered, true);
+  }
+  const body = main.getByRole('textbox', { name: '笔记正文' });
+  const title = main.getByRole('textbox', { name: '笔记标题' });
+  await main.getByRole('button', { name: /记一条 Ctrl/ }).click();
+  await body.waitFor({ timeout: 5_000 });
+  await eventually(() => body.evaluate((el) => document.activeElement === el), 'new note focuses the main editor');
+  assert.equal(await isVisible('capture'), false);
+  assert.equal((await snapshot()).notes.length, 0);
+  await main.getByRole('button', { name: /今日待办/ }).click();
+  assert.equal((await snapshot()).notes.length, 0, 'leaving a blank editor does not create a note');
+  await main.keyboard.press('Control+n');
+  await eventually(() => body.evaluate((el) => document.activeElement === el), 'Ctrl+N from a different page focuses the main editor');
+  const initialBody = '供应商例会\n报价按照 200 套核算。\n明早发新版报价';
+  await body.fill(initialBody);
+  await main.getByText('已保存到本机', { exact: true }).waitFor();
+  const saved = (await snapshot()).notes[0];
+  assert.equal(saved.body, initialBody);
+  assert.equal(await body.evaluate((el) => document.activeElement === el), true);
+  assert.equal(await isVisible('capture'), false);
+
+  await body.evaluate((el) => el.setSelectionRange(el.value.lastIndexOf('明早'), el.value.length));
+  await main.getByRole('button', { name: '设提醒' }).click();
+  await main.getByRole('button', { name: /明天早上/ }).click();
+  const first = await eventually(async () => (await snapshot()).tasks[0], 'inline reminder saved');
+  assert.equal(first.quote, '明早发新版报价');
+  assert.equal(first.noteId, saved.id);
+  assert.equal(await main.evaluate(() => window.desktop.draft()), '');
+
+  await body.press('Control+End');
+  await body.press('Enter');
+  await body.pressSequentially('cc sourcing team', { delay: 90 });
+  const interim = (await snapshot()).notes.find((note) => note.id === saved.id);
+  assert.match(interim.body, /cc sourcing/);
+  await title.fill('客户报价跟进');
+  await body.fill(`${initialBody}\n请抄送采购`);
+  await main.getByRole('button', { name: '设置', exact: true }).click();
+  const changed = await eventually(async () => (await snapshot()).notes.find((note) => note.id === saved.id && note.title === '客户报价跟进' && note.body.endsWith('请抄送采购')), 'latest edit saved after leaving the editor');
+  assert.equal(changed.id, saved.id);
+  await main.getByRole('button', { name: /全部笔记/ }).click();
+  await main.getByRole('option', { name: /客户报价跟进/ }).click();
+  assert.equal(await body.inputValue(), `${initialBody}\n请抄送采购`);
+  console.log('PASS new note autofocus, no blank notes, automatic SQLite saves, and editing without a capture window');
+
+  await body.evaluate((el) => el.setSelectionRange(el.value.indexOf('报价按照'), el.value.indexOf('。') + 1));
+  await main.getByRole('button', { name: '设提醒' }).click();
+  await main.getByRole('button', { name: '1 小时后' }).click();
+  await eventually(async () => (await snapshot()).tasks.length === 2, 'second task attached to same note');
+  const search = main.getByRole('textbox', { name: '搜索笔记' });
+  await search.fill('２００ 套');
+  await main.getByRole('option', { name: /客户报价跟进/ }).waitFor();
+  await main.getByRole('button', { name: '清除搜索' }).click();
+  await main.getByRole('button', { name: '今日待办' }).click();
+  await main.getByRole('button', { name: '打开原文 明早发新版报价' }).click();
+  const selection = await eventually(() => body.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)), 'quote selected');
+  assert.equal(selection, first.quote);
+  console.log('PASS autosave, normalized search, multiple reminders and source selection');
+
+  await main.getByRole('button', { name: '今日待办' }).click();
+  await main.getByRole('button', { name: '新建待办' }).click();
+  await main.getByRole('textbox', { name: '待办内容' }).fill('回拨客户电话');
+  await main.getByRole('button', { name: '提醒时间' }).click();
+  await main.getByRole('button', { name: '1 小时后' }).click();
+  await main.getByRole('button', { name: '保存待办' }).click();
+  await eventually(async () => (await snapshot()).tasks.length === 3, 'standalone task');
+  await main.getByRole('button', { name: '稍后 10 分钟 回拨客户电话' }).click();
+  assert.ok((await snapshot()).tasks.find(({ title }) => title === '回拨客户电话').dueAt < Date.now() + 11 * 60_000);
+  await main.getByRole('button', { name: '完成 回拨客户电话' }).click();
+  await main.getByRole('button', { name: /已完成/ }).click();
+  await main.getByRole('button', { name: '重新打开 回拨客户电话' }).waitFor();
+  console.log('PASS standalone task, 10-minute snooze and completion');
+
+  await main.getByRole('button', { name: /全部笔记/ }).click();
+  await main.getByRole('button', { name: '移至回收站' }).click();
+  await main.getByRole('dialog', { name: '移至回收站' }).getByRole('button', { name: '移至回收站' }).click();
+  await main.getByRole('button', { name: /回收站/ }).click();
+  await main.getByRole('button', { name: '恢复笔记' }).click();
+  await eventually(async () => (await snapshot()).notes[0].deletedAt === null, 'note restored');
+  await main.getByRole('button', { name: '设置', exact: true }).click();
+  const about = main.getByRole('region', { name: '关于拾记' });
+  await about.waitFor({ timeout: 5_000 });
+  await about.getByText('liuniuxs@163.com', { exact: true }).waitFor();
+  const version = await app.evaluate(({ app }) => app.getVersion());
+  await about.getByText(version, { exact: true }).waitFor();
+  const openedLinks = await app.evaluateHandle(({ shell }) => {
+    const original = shell.openExternal;
+    const urls = [];
+    shell.openExternal = async (url) => { urls.push(url); };
+    return { urls, restore: () => { shell.openExternal = original; } };
+  });
+  try {
+    const links = ['http://knowledgebook.cn', 'https://github.com/liuniuxs'];
+    for (const url of links) {
+      const link = about.getByRole('link', { name: url });
+      assert.equal(await link.getAttribute('href'), url);
+      await link.click();
+    }
+    await eventually(async () => await openedLinks.evaluate(({ urls }) => urls.length) === links.length, 'author links reach the system browser');
+    assert.deepEqual(await openedLinks.evaluate(({ urls }) => urls), links);
+    await assert.rejects(main.evaluate(() => window.desktop.openAuthorLink('https://example.invalid')), /Unsupported author link/);
+  } finally {
+    await openedLinks.evaluate(({ restore }) => restore());
+    await openedLinks.dispose();
+  }
+  console.log('PASS settings show author, application version and approved external links');
+  const nativeRegistration = await app.evaluateHandle(({ globalShortcut }) => {
+    const original = globalShortcut.register;
+    const registration = { activate: undefined, restore: () => { globalShortcut.register = original; } };
+    globalShortcut.register = (hotkey, callback) => {
+      if (hotkey === 'Ctrl+Alt+J') registration.activate = callback;
+      return original.call(globalShortcut, hotkey, callback);
+    };
+    return registration;
+  });
+  try {
+    await main.getByRole('textbox', { name: '全局速记快捷键' }).fill('Ctrl+Alt+J');
+    await main.getByRole('button', { name: '保存设置' }).click();
+    await main.getByRole('status').getByText('设置已保存。').waitFor();
+    assert.equal(await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Ctrl+Alt+J')), true);
+    await main.getByRole('button', { name: '收起到悬浮球' }).click();
+    await eventually(() => isVisible('floating'), 'floating ball shown before global quick note');
+    await nativeRegistration.evaluate(({ activate }) => activate());
+    await eventually(async () => await isVisible('main') && !await isVisible('floating') && !await isVisible('capture'), 'global shortcut shows only the main window');
+    await eventually(() => body.evaluate((el) => document.activeElement === el), 'global shortcut focuses the main editor');
+    assert.equal(await body.inputValue(), '');
+    assert.equal((await snapshot()).notes.length, 1);
+  } finally {
+    await nativeRegistration.evaluate(({ restore }) => restore());
+    await nativeRegistration.dispose();
+  }
+  console.log('PASS trash, recovery, and global shortcut opening a fresh inline note');
+
+  const late = await main.evaluate(() => window.desktop.createTask({ title: '离线到期待办', dueAt: Date.now() - 60_000 }));
+  await eventually(async () => (await snapshot()).tasks.find(({ id }) => id === late.id)?.notifiedAt, 'overdue scheduler');
+  await main.getByRole('button', { name: '收起到悬浮球' }).click();
+  await eventually(async () => !(await isVisible('main')) && !(await isVisible('capture')) && await isVisible('floating'), 'close to tray shows the ball');
+  await protocol(first, 'open');
+  await main.getByText('来自这条笔记').waitFor();
+  await eventually(async () => await isVisible('main') && !(await isVisible('floating')), 'protocol open hides the ball');
+  await protocol(first, 'snooze');
+  await eventually(async () => (await snapshot()).tasks.find(({ id }) => id === first.id)?.revision !== first.revision, 'protocol snooze');
+  await protocol(first, 'complete');
+  assert.equal((await snapshot()).tasks.find(({ id }) => id === first.id).completedAt, null);
+  console.log('PASS overdue scheduler, tray persistence, protocol open/snooze and stale action rejection');
+
+  if (shots) {
+    await main.getByRole('button', { name: /记一条 Ctrl/ }).click();
+    await body.fill('周末阅读清单\n整理读到的产品设计案例。');
+    await main.getByText('已保存到本机', { exact: true }).waitFor();
+    await main.getByRole('button', { name: /记一条 Ctrl/ }).click();
+    await body.fill('下次版本讨论\n先验证快捷键唤起时间和提醒到点回原文。');
+    await main.getByText('已保存到本机', { exact: true }).waitFor();
+    await main.getByRole('button', { name: /全部笔记/ }).click();
+    await main.getByRole('option', { name: /客户报价跟进/ }).click();
+    await main.screenshot({ path: join(shots, '拾记-主界面.png') });
+  }
+
+  await app.close(); app = undefined;
+  main = await start();
+  await main.getByRole('option', { name: /客户报价跟进/ }).waitFor();
+  assert.equal((await snapshot()).settings.hotkey, 'Ctrl+Alt+J');
+  const sqlite = await readFile(join(profile, 'shiji.sqlite'));
+  assert.equal(sqlite.subarray(0, 16).toString(), 'SQLite format 3\x00');
+  console.log('PASS restart persistence and SQLite file format');
+
+  assert.equal(await isVisible('floating'), false);
+  await main.getByRole('button', { name: '最小化' }).click();
+  const floating = await eventually(() => app.windows().find((window) => window.url().endsWith('#floating')), 'floating button window created');
+  await eventually(() => isVisible('floating'), 'floating button visible after minimize');
+  const placement = await app.evaluate(({ BrowserWindow, screen }) => {
+    const windows = BrowserWindow.getAllWindows();
+    const main = windows.find((window) => window.webContents.getURL().endsWith('#main'));
+    const ball = windows.find((window) => window.webContents.getURL().endsWith('#floating'));
+    return { bounds: ball.getBounds(), workArea: screen.getDisplayMatching(main.getNormalBounds()).workArea, alwaysOnTop: ball.isAlwaysOnTop() };
+  });
+  assert.equal(placement.alwaysOnTop, true);
+  const rightInset = placement.workArea.x + placement.workArea.width - placement.bounds.x - placement.bounds.width;
+  const bottomInset = placement.workArea.y + placement.workArea.height - placement.bounds.y - placement.bounds.height;
+  // Windows rounds between physical pixels and Electron's display coordinates.
+  assert.ok(Math.abs(rightInset - 16) <= 2, `unexpected right inset ${rightInset}`);
+  assert.ok(Math.abs(bottomInset - 24) <= 2, `unexpected bottom inset ${bottomInset}`);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('#main')).isMinimized()), true);
+  const ball = floating.getByRole('button', { name: '打开速记' });
+  const quick = await eventually(() => app.windows().find((window) => window.url().endsWith('#capture')), 'quick capture window ready');
+  const text = quick.getByRole('textbox', { name: '记下一点什么' });
+  if (shots) {
+    await mkdir(shots, { recursive: true });
+    await floating.screenshot({ path: join(shots, '拾记-悬浮球.png'), omitBackground: true });
+  }
+  await ball.click();
+  await eventually(() => isVisible('capture'), 'capture opened by floating button');
+  await eventually(() => text.evaluate((el) => document.activeElement === el), 'floating capture focused');
+  await eventually(async () => !(await isVisible('floating')), 'ball hidden while writing');
+  await text.fill('悬浮球速记测试');
+  await text.press('Escape');
+  await eventually(() => isVisible('floating'), 'ball returns after dismissing capture');
+  await ball.click();
+  await eventually(() => isVisible('capture'), 'capture reopened by floating button');
+  assert.equal(await text.inputValue(), '悬浮球速记测试');
+  await text.press('Control+Enter');
+  await eventually(() => isVisible('floating'), 'ball returns after saving');
+  if (shots) {
+    await ball.click();
+    await eventually(() => isVisible('capture'), 'reopen for capture screenshot');
+    await text.fill('会议速记\n周五前确认新版报价。');
+    await quick.screenshot({ path: join(shots, '拾记-悬浮速记.png') });
+    await text.press('Escape');
+    await eventually(() => isVisible('floating'), 'ball visible again');
+  }
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('#main')).restore());
+  await eventually(async () => !(await isVisible('floating')), 'ball hidden when main restored from taskbar');
+  await main.getByRole('option', { name: /悬浮球速记测试/ }).waitFor();
+  await main.getByRole('button', { name: '最小化' }).click();
+  await eventually(() => isVisible('floating'), 'ball visible on repeat minimize');
+  await ball.click();
+  await quick.getByRole('button', { name: '打开拾记' }).click();
+  await eventually(async () => await isVisible('main') && !(await isVisible('capture')) && !(await isVisible('floating')), 'capture can return to main without leaving the ball');
+  await main.getByRole('button', { name: '收起到悬浮球' }).click();
+  await eventually(async () => !(await isVisible('main')) && await isVisible('floating'), 'ball visible after close to tray');
+  await ball.click();
+  await eventually(async () => await isVisible('capture') && !(await isVisible('floating')) && await text.evaluate((element) => document.activeElement === element), 'ball from close to tray opens and focuses capture');
+  await text.press('Escape');
+  await eventually(() => isVisible('floating'), 'ball from close to tray returns after dismissing capture');
+  await ball.click();
+  await quick.getByRole('button', { name: '打开拾记' }).click();
+  await eventually(async () => await isVisible('main') && !(await isVisible('capture')) && !(await isVisible('floating')), 'reopening a hidden main window hides the ball');
+  console.log('PASS floating capture on minimize and close to tray, editor focus, drafts, saving, and main window return');
+
+  await main.getByRole('button', { name: '设置', exact: true }).click();
+  const selectedPage = main.getByRole('button', { name: '设置', exact: true });
+  await eventually(async () => await selectedPage.getAttribute('aria-current') === 'page', 'settings selected before minimizing');
+  const mainWindowState = () => app.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('#main'));
+    return { id: window.id, bounds: window.getNormalBounds(), minimized: window.isMinimized(), focused: window.isFocused() };
+  });
+  const original = await mainWindowState();
+  const captureWindow = await app.browserWindow(quick);
+  const captureShows = await captureWindow.evaluateHandle((window) => {
+    const events = { count: 0 };
+    window.on('show', () => { events.count += 1; });
+    return events;
+  });
+  for (const control of ['最小化', '收起到悬浮球']) {
+    await main.getByRole('button', { name: control }).click();
+    await eventually(() => isVisible('floating'), `ball visible after ${control}`);
+    await ball.dblclick({ delay: 120 });
+    await eventually(async () => await isVisible('main') && !(await isVisible('floating')) && (await mainWindowState()).focused, `double-click restores and focuses main after ${control}`);
+    const restored = await mainWindowState();
+    assert.equal(restored.id, original.id);
+    assert.deepEqual(restored.bounds, original.bounds);
+    assert.equal(restored.minimized, false);
+    assert.equal(await selectedPage.getAttribute('aria-current'), 'page');
+    assert.equal(await isVisible('capture'), false);
+    assert.equal(await captureShows.evaluate((events) => events.count), 0);
+  }
+  console.log('PASS double-click restores the same main window from minimize and close without opening capture');
+} finally {
+  await app?.close().catch(() => {});
+  await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+}

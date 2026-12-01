@@ -1,0 +1,30 @@
+# Dependencies and build artifacts
+/node_modules/
+/dist/
+/out/
+/outputs/
+/coverage/
+*.tsbuildinfo
+*.log
+*.exe
+*.nupkg
+
+# Local data and credentials
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.pem
+*.pfx
+*.p12
+/restore-points/
+
+# Local planning and diagnostics
+/docs/superpowers/plans/
+/tests/*-temp.mjs
+/tests/read-wpn.mjs
