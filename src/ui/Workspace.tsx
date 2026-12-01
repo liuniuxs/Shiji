@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Archive, ArrowUpRight, Bell, ChevronRight, Circle, CircleHelp, Clock3, FileText, Inbox, PanelLeft, Plus, Search, Settings2, ShieldCheck, StickyNote, X } from 'lucide-react';
 import { defaults, nextDay, noteTitle } from '../shared';
-import type { Note, OpenTarget, Runtime, Snapshot, Task } from '../shared';
+import type { CloseAction, Note, OpenTarget, Runtime, Snapshot, Task } from '../shared';
 import { api, AppLogo, Empty, formatShort, keys, message, WindowControls } from './common';
+import { CloseDialog } from './CloseDialog';
 import { NoteEditor } from './NoteEditor';
 import { Settings } from './Settings';
 import { TaskView } from './Tasks';
@@ -28,6 +29,10 @@ export function Workspace() {
   const [now, setNow] = useState(Date.now);
   const [epoch, setEpoch] = useState(0);
   const [error, setError] = useState('');
+  const [closePromptOpen, setClosePromptOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const closeInProgress = useRef(false);
+  const flushEditor = useRef<() => Promise<void>>(null);
   const search = useRef<HTMLInputElement>(null);
   const targetSequence = useRef(0);
 
@@ -50,6 +55,33 @@ export function Workspace() {
     else { setView('today'); }
     setFocusTask(target.taskId ? { id: target.taskId, sequence: ++targetSequence.current } : undefined);
   }
+
+  async function finishClose(action: CloseAction, remember = false) {
+    if (closeInProgress.current) return;
+    closeInProgress.current = true;
+    setClosing(true);
+    setError('');
+    try {
+      await flushEditor.current?.();
+      await api.finishClose(action, remember);
+    } catch (issue) {
+      setError('关闭操作未完成。' + message(issue));
+      if (action === 'quit' && document.hidden) await api.showMain();
+    } finally {
+      closeInProgress.current = false;
+      setClosing(false);
+      setClosePromptOpen(false);
+    }
+  }
+
+  useEffect(() => {
+    const unsubscribe = api.onCloseRequested((behavior) => {
+      if (closeInProgress.current) return;
+      if (behavior === 'ask') setClosePromptOpen(true);
+      else void finishClose(behavior);
+    });
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     const dispose = [api.onChanged(setData), api.onRuntimeChanged(setRuntime), api.onTarget(openTarget), api.onTick(() => setNow(Date.now()))];
@@ -77,7 +109,7 @@ export function Workspace() {
   function openFromTask(task: Task) { openTarget({ noteId: task.noteId ?? undefined, taskId: task.id, view: task.noteId ? 'notes' : 'today' }); }
 
   return <div className="workspace" onKeyDown={(event) => {
-    if (!keys(event) || !(event.ctrlKey || event.metaKey)) return;
+    if (closePromptOpen || !keys(event) || !(event.ctrlKey || event.metaKey)) return;
     const key = event.key.toLowerCase();
     if (key === 'k' || key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); }
     if (key === 'n') { event.preventDefault(); startNote(); }
@@ -109,7 +141,7 @@ export function Workspace() {
             {visible.length === 0 && <div className="list-empty">{matches ? '找不到匹配的笔记' : view === 'trash' ? '回收站是空的' : '笔记会显示在这里'}</div>}
           </div>
         </div>
-        {note ? <NoteEditor key={`${epoch}-${note.id}-${note.deletedAt ?? ''}`} note={note} newNote={note === selectedDraft} tasks={noteTasks} morning={data.settings.morningHour} focusTask={focusTask} openTask={openFromTask} /> : <div className="blank-editor">
+        {note ? <NoteEditor key={`${epoch}-${note.id}-${note.deletedAt ?? ''}`} note={note} newNote={note === selectedDraft} tasks={noteTasks} morning={data.settings.morningHour} focusTask={focusTask} openTask={openFromTask} flushRef={flushEditor} /> : <div className="blank-editor">
           {matches ? <Empty icon={<Search size={29} />} title="找不到匹配的笔记"><p>试试笔记标题里的词，或原文中的一小段。</p></Empty> : view === 'trash' ? <Empty icon={<Archive size={29} />} title="回收站是空的" /> :
             <Empty icon={view === 'inbox' ? <StickyNote size={30} /> : <FileText size={29} />} title={view === 'inbox' ? '最近还没有速记' : '还没有笔记'}><p>记下临时想到的事，需要跟进时顺手设个提醒。</p><button className="primary" onClick={startNote}><Plus size={18} />记一条</button>
               {runtime.hotkeyActive && <div className="empty-shortcut"><kbd>{data.settings.hotkey.split('+').join(' + ')}</kbd> 可从其他应用打开笔记编辑器</div>}
@@ -118,6 +150,7 @@ export function Workspace() {
       </div> : view === 'today' ? <TaskView tasks={tasks} morning={data.settings.morningHour} focusId={focusTask?.id} openTask={openFromTask} /> :
         <Settings initial={data.settings} runtime={runtime} onRestored={() => { setEpoch((value) => value + 1); setSelected(undefined); setFocusTask(undefined); }} />}
     </main>
+    {closePromptOpen && <CloseDialog busy={closing} onCancel={() => setClosePromptOpen(false)} onChoose={finishClose} />}
   </div>;
 }
 

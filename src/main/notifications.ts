@@ -25,9 +25,9 @@ function xml(text: string) {
   }).join('');
 }
 
-export function toastXml(task: Task, title: string, body: string) {
+export function toastXml(task: Task, title: string, body: string, iconUrl: string) {
   return `<toast activationType="protocol" launch="${xml(reminderUri(task, 'open'))}">
-    <visual><binding template="ToastGeneric"><text>${xml(title)}</text><text>${xml(body)}</text></binding></visual>
+    <visual><binding template="ToastGeneric"><image placement="appLogoOverride" src="${xml(iconUrl)}"/><text>${xml(title)}</text><text>${xml(body)}</text></binding></visual>
     <actions>
       <action content="${task.noteId ? '打开原文' : '查看任务'}" arguments="${xml(reminderUri(task, 'open'))}" activationType="protocol"/>
       <action content="完成" arguments="${xml(reminderUri(task, 'complete'))}" activationType="protocol"/>

@@ -43,6 +43,41 @@ try {
   const isVisible = (kind) => app.evaluate(({ BrowserWindow }, kind) => BrowserWindow.getAllWindows().some((window) => window.webContents.getURL().endsWith(`#${kind}`) && window.isVisible()), kind);
   const snapshot = () => main.evaluate(() => window.desktop.snapshot());
   await main.getByRole('heading', { name: '最近还没有速记' }).waitFor();
+  const closeDialog = () => main.getByRole('dialog', { name: '关闭拾记' });
+  const closeMain = () => main.getByRole('button', { name: '关闭拾记', exact: true }).click({ timeout: 5000 });
+  const nativeClose = () => app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('#main')).close();
+  });
+  await closeMain();
+  await closeDialog().waitFor({ timeout: 5000 });
+  const minimizeChoice = () => closeDialog().getByRole('button', { name: '最小化到悬浮球' });
+  const rememberChoice = () => closeDialog().getByRole('checkbox', { name: '记住我的选择' });
+  await eventually(() => minimizeChoice().evaluate((el) => document.activeElement === el), 'minimize is the default close action');
+  if (shots) await main.screenshot({ path: join(shots, '拾记-关闭确认.png') });
+  await nativeClose();
+  assert.equal(await closeDialog().count(), 1);
+  await rememberChoice().check();
+  await main.keyboard.press('Escape');
+  await closeDialog().waitFor({ state: 'hidden' });
+  assert.equal(await isVisible('main'), true);
+  assert.equal(await isVisible('floating'), false);
+  assert.equal((await snapshot()).settings.closeBehavior, 'ask');
+  await nativeClose();
+  await closeDialog().waitFor();
+  assert.equal(await rememberChoice().isChecked(), false);
+  await minimizeChoice().click();
+  await eventually(async () => !await isVisible('main') && await isVisible('floating'), 'one-time minimize shows the floating ball');
+  assert.equal((await snapshot()).settings.closeBehavior, 'ask');
+  await main.evaluate(() => window.desktop.showMain());
+  await eventually(() => isVisible('main'), 'main restored after one-time minimize');
+  await closeMain();
+  await rememberChoice().check();
+  await minimizeChoice().click();
+  await eventually(async () => !await isVisible('main') && await isVisible('floating'), 'remembered minimize shows the floating ball');
+  assert.equal((await snapshot()).settings.closeBehavior, 'minimize');
+  await main.evaluate(() => window.desktop.showMain());
+  await eventually(() => isVisible('main'), 'main restored after testing the close prompt');
+  console.log('PASS first close asks, native close uses the same prompt, and Escape or one-time minimize leaves the choice unset');
   const defaultHotkeyRegistered = await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Ctrl+Alt+N'));
   if (process.env.SHIJI_TEST_SHARED_DESKTOP === '1' && !defaultHotkeyRegistered) {
     await main.getByText('可从托盘速记', { exact: true }).waitFor();
@@ -166,7 +201,7 @@ try {
     await main.getByRole('button', { name: '保存设置' }).click();
     await main.getByRole('status').getByText('设置已保存。').waitFor();
     assert.equal(await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Ctrl+Alt+J')), true);
-    await main.getByRole('button', { name: '收起到悬浮球' }).click();
+    await closeMain();
     await eventually(() => isVisible('floating'), 'floating ball shown before global quick note');
     await nativeRegistration.evaluate(({ activate }) => activate());
     await eventually(async () => await isVisible('main') && !await isVisible('floating') && !await isVisible('capture'), 'global shortcut shows only the main window');
@@ -181,7 +216,7 @@ try {
 
   const late = await main.evaluate(() => window.desktop.createTask({ title: '离线到期待办', dueAt: Date.now() - 60_000 }));
   await eventually(async () => (await snapshot()).tasks.find(({ id }) => id === late.id)?.notifiedAt, 'overdue scheduler');
-  await main.getByRole('button', { name: '收起到悬浮球' }).click();
+  await closeMain();
   await eventually(async () => !(await isVisible('main')) && !(await isVisible('capture')) && await isVisible('floating'), 'close to tray shows the ball');
   await protocol(first, 'open');
   await main.getByText('来自这条笔记').waitFor();
@@ -208,6 +243,7 @@ try {
   main = await start();
   await main.getByRole('option', { name: /客户报价跟进/ }).waitFor();
   assert.equal((await snapshot()).settings.hotkey, 'Ctrl+Alt+J');
+  assert.equal((await snapshot()).settings.closeBehavior, 'minimize');
   const sqlite = await readFile(join(profile, 'shiji.sqlite'));
   assert.equal(sqlite.subarray(0, 16).toString(), 'SQLite format 3\x00');
   console.log('PASS restart persistence and SQLite file format');
@@ -264,7 +300,7 @@ try {
   await ball.click();
   await quick.getByRole('button', { name: '打开拾记' }).click();
   await eventually(async () => await isVisible('main') && !(await isVisible('capture')) && !(await isVisible('floating')), 'capture can return to main without leaving the ball');
-  await main.getByRole('button', { name: '收起到悬浮球' }).click();
+  await closeMain();
   await eventually(async () => !(await isVisible('main')) && await isVisible('floating'), 'ball visible after close to tray');
   await ball.click();
   await eventually(async () => await isVisible('capture') && !(await isVisible('floating')) && await text.evaluate((element) => document.activeElement === element), 'ball from close to tray opens and focuses capture');
@@ -289,8 +325,8 @@ try {
     window.on('show', () => { events.count += 1; });
     return events;
   });
-  for (const control of ['最小化', '收起到悬浮球']) {
-    await main.getByRole('button', { name: control }).click();
+  for (const control of ['最小化', '关闭拾记']) {
+    await main.getByRole('button', { name: control, exact: true }).click();
     await eventually(() => isVisible('floating'), `ball visible after ${control}`);
     await ball.dblclick({ delay: 120 });
     await eventually(async () => await isVisible('main') && !(await isVisible('floating')) && (await mainWindowState()).focused, `double-click restores and focuses main after ${control}`);
@@ -303,6 +339,41 @@ try {
     assert.equal(await captureShows.evaluate((events) => events.count), 0);
   }
   console.log('PASS double-click restores the same main window from minimize and close without opening capture');
+
+  const closeSetting = () => main.getByRole('combobox', { name: '关闭主窗口时' });
+  assert.equal(await closeSetting().inputValue(), 'minimize');
+  await closeSetting().selectOption('ask');
+  await main.getByRole('button', { name: '保存设置' }).click();
+  await main.getByRole('status').getByText('设置已保存。').waitFor();
+  await closeMain();
+  await closeDialog().waitFor();
+  await closeDialog().getByRole('button', { name: '取消' }).click();
+  await closeDialog().waitFor({ state: 'hidden' });
+  await main.getByRole('button', { name: /记一条 Ctrl/ }).click();
+  const exitNote = '退出前立刻编辑的内容';
+  const exitEditor = () => main.getByRole('textbox', { name: '笔记正文' });
+  await exitEditor().fill('先保存这条笔记');
+  await main.getByText('已保存到本机', { exact: true }).waitFor();
+  await exitEditor().fill(exitNote);
+  await nativeClose();
+  await rememberChoice().check();
+  await Promise.all([app.waitForEvent('close', { timeout: 12_000 }), closeDialog().getByRole('button', { name: '退出拾记' }).click()]);
+  app = undefined;
+  main = await start();
+  assert.equal((await snapshot()).settings.closeBehavior, 'quit');
+  assert.ok((await snapshot()).notes.some((note) => note.body === exitNote));
+  await main.getByRole('option', { name: /退出前立刻编辑的内容/ }).click();
+  await main.evaluate(() => {
+    const schedule = window.setTimeout.bind(window);
+    window.setTimeout = (callback, delay, ...args) => schedule(callback, delay === 350 ? 60_000 : delay, ...args);
+  });
+  await exitEditor().fill(exitNote + '，再次编辑');
+  assert.ok((await snapshot()).notes.some((note) => note.body === exitNote), 'the debounced update is still pending before close');
+  await Promise.all([app.waitForEvent('close', { timeout: 12_000 }), nativeClose()]);
+  app = undefined;
+  main = await start();
+  assert.ok((await snapshot()).notes.some((note) => note.body === exitNote + '，再次编辑'));
+  console.log('PASS settings restore the prompt, both exit paths save pending edits, and remembered quit survives restart');
 } finally {
   await app?.close().catch(() => {});
   await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });

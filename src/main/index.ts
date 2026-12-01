@@ -1,8 +1,8 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions } from 'electron';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -11,8 +11,6 @@ import type { CaptureReminder, NewTask, OpenTarget, Runtime, Settings, Task, Tas
 import { Store, validateSettings } from './store';
 import { appUserModelId, parseReminderUri, scheme, toastXml } from './notifications';
 
-// Squirrel invokes the installed executable for shortcut installation and removal.
-const squirrelStartup: boolean = require('electron-squirrel-startup');
 const testProfile = process.env.SHIJI_TEST_PROFILE;
 const testNative = process.env.SHIJI_TEST_NATIVE === '1';
 if (testProfile) app.setPath('userData', resolve(testProfile));
@@ -20,6 +18,7 @@ app.setAppUserModelId(appUserModelId);
 app.setName('拾记');
 
 const asset = (name: string) => join(app.getAppPath(), 'assets', name);
+const reminderIcon = app.isPackaged ? join(process.resourcesPath, 'reminder.png') : asset('reminder.png');
 const pagePath = join(__dirname, '../ui/index.html');
 const pageUrl = pathToFileURL(pagePath).href;
 const recentNotifications = new Map<string, Notification>();
@@ -70,7 +69,8 @@ function makeWindow(kind: 'main' | 'capture') {
   window.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
-    hideWindow(window);
+    if (small || !mainReady) hideWindow(window);
+    else window.webContents.send(channels.closeRequested, store.settings().closeBehavior);
   });
   if (small) {
     window.on('hide', updateFloating);
@@ -90,7 +90,7 @@ function makeWindow(kind: 'main' | 'capture') {
 function makeFloatingWindow() {
   const window = new BrowserWindow({
     width: 64, height: 64, show: false, frame: false, transparent: true,
-    resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false,
+    resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false, icon: asset('icon.ico'),
     title: '拾记 · 打开速记',
     webPreferences: { preload: join(__dirname, 'floating-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -202,6 +202,21 @@ function installedExe() {
   return join(dirname(dirname(process.execPath)), basename(process.execPath));
 }
 
+function registerInstalledIcon() {
+  if (process.platform !== 'win32' || !app.isPackaged || testProfile) return;
+  const executable = installedExe();
+  if (!existsSync(executable) || !existsSync(join(dirname(executable), 'Update.exe'))) return;
+  const registry = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe');
+  const uninstall = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Shiji';
+  try {
+    // The stable Squirrel launcher already embeds the app icon and survives upgrades.
+    execFileSync(registry, ['add', uninstall, '/v', 'DisplayIcon', '/t', 'REG_SZ', '/d', `${executable},0`, '/f'],
+      { windowsHide: true, timeout: 2000, stdio: 'ignore' });
+  } catch (error) {
+    console.warn('Could not register the Windows installed-app icon', error);
+  }
+}
+
 function loginOptions() {
   return { path: installedExe(), args: ['--background'] };
 }
@@ -286,8 +301,8 @@ function sendReminder(tasks: Task[], now: number) {
   const text = single ? (privatePreview ? '打开拾记处理这条提醒。' : single.title) : `有 ${tasks.length} 项待办已到期。`;
   const title = single ? '拾记 · 待办提醒' : '拾记 · 到期事项';
   const key = single?.id ?? `batch-${now}`;
-  const notification = new Notification({ title, body: text, icon: asset('icon.png'),
-    ...(runtime.nativeActions && single ? { toastXml: toastXml(single, title, text) } : {}) });
+  const notification = new Notification({ title, body: text, icon: reminderIcon,
+    ...(runtime.nativeActions && single ? { toastXml: toastXml(single, title, text, pathToFileURL(reminderIcon).href) } : {}) });
   recentNotifications.set(key, notification);
   for (const task of tasks) pendingNotifications.add(task.revision);
   let awaitingConfirmation = true;
@@ -452,6 +467,16 @@ function setupIPC() {
     return { folder, count: notes.length };
   });
   handle(channels.hide, hideWindow);
+  handle(channels.requestClose, (window) => { window.close(); });
+  handle(channels.finishClose, (window, action: unknown, remember: unknown) => {
+    if (window !== main || (action !== 'minimize' && action !== 'quit') || typeof remember !== 'boolean') throw new Error('关闭窗口的操作无效。');
+    if (remember) {
+      store.updateSettings({ ...store.settings(), closeBehavior: action });
+      broadcast();
+    }
+    if (action === 'minimize') hideWindow(window);
+    else quitApp();
+  });
   handle(channels.showMain, (_, target?: OpenTarget) => showMain(target));
   handle(channels.minimize, (window) => window.minimize());
   handle(channels.maximize, (window) => window.isMaximized() ? window.unmaximize() : window.maximize());
@@ -466,14 +491,21 @@ function setupIPC() {
   });
 }
 
+function quitApp() {
+  quitting = true;
+  app.quit();
+}
+
 async function confirmQuit() {
-  const options = { type: 'question' as const, title: '退出拾记', message: '完全退出拾记？', detail: '退出后，任务会在下次打开拾记时补查。关掉主窗口可以继续在托盘接收提醒。', buttons: ['留在托盘', '退出拾记'], defaultId: 0, cancelId: 0, noLink: true };
+  const options = { type: 'question' as const, title: '退出拾记', message: '完全退出拾记？', detail: '退出后将暂停提醒，下次打开拾记时会检查到期事项。', buttons: ['取消', '退出拾记'], defaultId: 0, cancelId: 0, noLink: true };
   const result = main?.isVisible() ? await dialog.showMessageBox(main, options) : await dialog.showMessageBox(options);
-  if (result.response === 1) { quitting = true; app.quit(); }
+  if (result.response !== 1) return;
+  if (main && mainReady) main.webContents.send(channels.closeRequested, 'quit');
+  else quitApp();
 }
 
 function setupTray() {
-  tray = new Tray(nativeImage.createFromPath(asset('icon.png')).resize({ width: 24, height: 24 }));
+  tray = new Tray(nativeImage.createFromPath(asset('tray.ico')));
   tray.setToolTip('拾记 · 桌面速记');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '写一条速记', click: showMainNote },
@@ -489,6 +521,9 @@ const earlyArgs: string[][] = [];
 function handleLaunch(args: string[]) {
   if (!applyReminderLaunch(args) && !args.includes('--background')) showMain();
 }
+if (process.argv.includes('--squirrel-install') || process.argv.includes('--squirrel-updated')) registerInstalledIcon();
+// Squirrel invokes the installed executable for shortcut installation and removal.
+const squirrelStartup: boolean = require('electron-squirrel-startup');
 if (squirrelStartup) app.quit();
 else if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -506,6 +541,7 @@ else {
     store?.close();
   });
   void app.whenReady().then(async () => {
+    if (process.argv.includes('--squirrel-firstrun')) registerInstalledIcon();
     Menu.setApplicationMenu(null);
     readDoubleClickTime();
     const dataDir = app.getPath('userData');

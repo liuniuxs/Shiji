@@ -1,7 +1,7 @@
 {
   "name": "shiji-desktop",
   "productName": "Shiji",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "private": true,
   "description": "Shiji is a local-first desktop scratchpad and task reminder.",
   "author": "Shiji",
@@ -9,7 +9,7 @@
   "scripts": {
     "build": "vite build && node scripts/build-main.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --import tsx --test tests/store.test.ts",
+    "test": "node --disable-warning=ExperimentalWarning --import tsx --test tests/store.test.ts tests/branding.test.mjs",
     "start": "npm run build && electron .",
     "make": "npm run build && electron-forge make --platform=win32 --arch=x64"
   },

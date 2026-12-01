@@ -83,6 +83,13 @@ h1, h2, h3, p { margin: 0; }
 .window-controls button { width: 39px; height: 100%; background: transparent; color: #65718b; border: 0; display: grid; place-items: center; }
 .window-controls button:hover { background: #eef1fa; color: var(--ink); }
 .window-controls .window-close:hover { background: #e34e51; color: white; }
+.close-dialog { width: min(440px, calc(100% - 32px)); padding: 24px; color: var(--ink); background: var(--paper); border: 1px solid var(--edge); border-radius: 16px; box-shadow: 0 16px 52px #18234426; }
+.close-dialog::backdrop { background: #20294257; }
+.close-dialog h2 { font-size: 19px; }
+.close-dialog p { margin-top: 9px; color: var(--soft-ink); line-height: 1.65; }
+.close-remember { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 18px; color: var(--soft-ink); cursor: pointer; }
+.close-remember input { margin: 0; width: 16px; height: 16px; accent-color: var(--primary); }
+.close-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 .split-view { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(224px, 29%) minmax(0, 1fr); }
 .note-list { background: var(--panel); border-right: 1px solid var(--edge); min-height: 0; display: flex; flex-direction: column; }
 .list-heading { display: flex; justify-content: space-between; align-items: center; min-height: 86px; padding: 18px 17px 14px 21px; gap: 5px; }
@@ -230,11 +237,11 @@ h1, h2, h3, p { margin: 0; }
   width: 48px;
   height: 48px;
   padding: 0;
-  border: 1px solid #ffffff69;
+  border: 0;
   border-radius: 50%;
-  color: #fff;
-  background: linear-gradient(145deg, #6572f4, #404cd0);
-  box-shadow: 0 3px 7px #26328759;
+  background: transparent;
+  filter: drop-shadow(0 3px 4px #30236b66);
 }
-.floating-capture:hover { background: linear-gradient(145deg, #5664ed, #3542c4); }
-.floating-capture:active { box-shadow: 0 1px 4px #26328759; }
+.floating-capture img { display: block; }
+.floating-capture:hover { filter: brightness(1.12) drop-shadow(0 3px 4px #30236b66); }
+.floating-capture:active { filter: brightness(.92) drop-shadow(0 1px 2px #30236b66); }

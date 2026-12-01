@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { Bell, Bold, Check, Eye, Heading2, List, PencilLine, RotateCcw, Trash2 } from 'lucide-react';
 import { BODY_LIMIT, locateQuote, noteTitle, TITLE_LIMIT } from '../shared';
 import type { Note, Selection, Task } from '../shared';
 import { api, formatDate, keys, message, ReminderPicker, selectionOrLine } from './common';
 import { TaskRow } from './Tasks';
 
-export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask }: {
+export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask, flushRef }: {
   note: Note; newNote: boolean; tasks: Task[]; morning: number; focusTask?: { id: string; sequence: number }; openTask: (task: Task) => void;
+  flushRef: Ref<() => Promise<void>>;
 }) {
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body);
@@ -53,6 +55,8 @@ export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask 
     pending.current = request;
     return request;
   }
+
+  useImperativeHandle(flushRef, () => flush);
 
   function queue(nextTitle: string, nextBody: string) {
     content.current = { title: nextTitle, body: nextBody };

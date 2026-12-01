@@ -43,7 +43,9 @@ export function validateSettings(input: unknown): Settings {
   const morningHour = value.morningHour;
   if (typeof morningHour !== 'number' || !Number.isInteger(morningHour) || morningHour < 0 || morningHour > 23 ||
     typeof value.hidePreview !== 'boolean' || typeof value.autoLaunch !== 'boolean') throw new Error('偏好设置格式有误。');
-  return { hotkey, morningHour, hidePreview: value.hidePreview, autoLaunch: value.autoLaunch };
+  const closeBehavior = value.closeBehavior === undefined ? defaults.closeBehavior : value.closeBehavior;
+  if (closeBehavior !== 'ask' && closeBehavior !== 'minimize' && closeBehavior !== 'quit') throw new Error('关闭窗口的设置格式有误。');
+  return { hotkey, morningHour, hidePreview: value.hidePreview, autoLaunch: value.autoLaunch, closeBehavior };
 }
 
 function validateBackup(input: unknown): Backup {

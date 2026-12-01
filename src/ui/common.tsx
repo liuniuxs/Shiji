@@ -14,11 +14,11 @@ export function message(error: unknown) {
 export function AppLogo({ size = 34 }: { size?: number }) { return <img className="app-logo" alt="" width={size} height={size} src={logo} />; }
 
 export function WindowControls({ small }: { small?: boolean }) {
-  const closeLabel = small ? '隐藏速记' : '收起到悬浮球';
+  const closeLabel = small ? '隐藏速记' : '关闭拾记';
   return <div className="window-controls">
     {!small && <><button aria-label="最小化" title="最小化并显示悬浮球" onClick={() => void api.minimize()}><Minus size={15} /></button>
       <button aria-label="切换最大化" onClick={() => void api.maximize()}><Square size={12} /></button></>}
-    <button className="window-close" aria-label={closeLabel} title={closeLabel} onClick={() => void api.hide()}><X size={17} /></button>
+    <button className="window-close" aria-label={closeLabel} title={closeLabel} onClick={() => void (small ? api.hide() : api.requestClose())}><X size={17} /></button>
   </div>;
 }
 

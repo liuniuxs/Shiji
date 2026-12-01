@@ -24,11 +24,15 @@ export interface CaptureReminder extends Selection { dueAt: number }
 export type NewTask = { title: string; dueAt: number } | ({ noteId: string; title?: string } & CaptureReminder);
 export type TaskChange = { kind: 'complete' } | { kind: 'reopen' } | { kind: 'schedule'; dueAt: number };
 
+export type CloseAction = 'minimize' | 'quit';
+export type CloseBehavior = 'ask' | CloseAction;
+
 export interface Settings {
   hotkey: string;
   morningHour: number;
   hidePreview: boolean;
   autoLaunch: boolean;
+  closeBehavior: CloseBehavior;
 }
 
 export interface Snapshot { notes: Note[]; tasks: Task[]; settings: Settings }
@@ -37,7 +41,7 @@ export interface Runtime { version: string; hotkeyActive: boolean; nativeActions
 export interface OpenTarget { newNote?: true; noteId?: string; taskId?: string; view?: 'today' | 'notes' }
 export interface MarkdownExport { count: number; folder: string }
 
-export const defaults: Settings = { hotkey: 'Ctrl+Alt+N', morningHour: 9, hidePreview: false, autoLaunch: false };
+export const defaults: Settings = { hotkey: 'Ctrl+Alt+N', morningHour: 9, hidePreview: false, autoLaunch: false, closeBehavior: 'ask' };
 export const BODY_LIMIT = 250_000;
 export const TITLE_LIMIT = 160;
 export const SNOOZE_MS = 10 * 60 * 1000;
@@ -54,6 +58,7 @@ export const channels = {
   updateNote: 'shiji:update-note', trash: 'shiji:trash', createTask: 'shiji:create-task', changeTask: 'shiji:change-task',
   settings: 'shiji:settings', backup: 'shiji:backup', restore: 'shiji:restore', export: 'shiji:export',
   floatingClick: 'shiji:floating-click', hide: 'shiji:hide', showMain: 'shiji:show-main', minimize: 'shiji:minimize',
+  requestClose: 'shiji:request-close', closeRequested: 'shiji:close-requested', finishClose: 'shiji:finish-close',
   maximize: 'shiji:maximize', quit: 'shiji:quit', openData: 'shiji:open-data', openAuthorLink: 'shiji:open-author-link',
   changed: 'shiji:changed', runtimeChanged: 'shiji:runtime-changed', target: 'shiji:target',
   captureFocus: 'shiji:capture-focus', tick: 'shiji:tick', draftRestored: 'shiji:draft-restored',
@@ -75,6 +80,8 @@ export interface DesktopAPI {
   restore(): Promise<boolean>;
   exportMarkdown(): Promise<MarkdownExport | null>;
   hide(): Promise<void>;
+  requestClose(): Promise<void>;
+  finishClose(action: CloseAction, remember: boolean): Promise<void>;
   showMain(target?: OpenTarget): Promise<void>;
   minimize(): Promise<void>;
   maximize(): Promise<void>;
@@ -84,6 +91,7 @@ export interface DesktopAPI {
   onChanged(fn: (state: Snapshot) => void): () => void;
   onRuntimeChanged(fn: (state: Runtime) => void): () => void;
   onTarget(fn: (target: OpenTarget) => void): () => void;
+  onCloseRequested(fn: (behavior: CloseBehavior) => void): () => void;
   onCaptureFocus(fn: () => void): () => void;
   onTick(fn: () => void): () => void;
   onDraftRestored(fn: (draft: string) => void): () => void;

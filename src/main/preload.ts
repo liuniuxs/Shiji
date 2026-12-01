@@ -21,10 +21,13 @@ const desktop: DesktopAPI = {
   backup: () => ipcRenderer.invoke(channels.backup), restore: () => ipcRenderer.invoke(channels.restore),
   exportMarkdown: () => ipcRenderer.invoke(channels.export),
   hide: () => ipcRenderer.invoke(channels.hide), showMain: (target) => ipcRenderer.invoke(channels.showMain, target),
+  requestClose: () => ipcRenderer.invoke(channels.requestClose),
+  finishClose: (action, remember) => ipcRenderer.invoke(channels.finishClose, action, remember),
   minimize: () => ipcRenderer.invoke(channels.minimize), maximize: () => ipcRenderer.invoke(channels.maximize),
   quit: () => ipcRenderer.invoke(channels.quit), openData: () => ipcRenderer.invoke(channels.openData),
   openAuthorLink: (link) => ipcRenderer.invoke(channels.openAuthorLink, link),
   onChanged: (fn) => subscribe(channels.changed, fn), onRuntimeChanged: (fn) => subscribe(channels.runtimeChanged, fn),
+  onCloseRequested: (fn) => subscribe(channels.closeRequested, fn),
   onTarget: (fn) => subscribe(channels.target, fn), onCaptureFocus: (fn) => subscribe(channels.captureFocus, fn),
   onTick: (fn) => subscribe(channels.tick, fn), onDraftRestored: (fn) => subscribe(channels.draftRestored, fn),
 };

@@ -98,7 +98,7 @@ test('backup round trip restores draft, deleted notes, associated tasks and sett
   store.createTask({ noteId: note.id, start: 0, end: 4, dueAt: start });
   store.setTrashed(note.id, true);
   store.saveDraft('未保存');
-  store.updateSettings({ hotkey: 'Ctrl+Alt+J', morningHour: 10, hidePreview: true, autoLaunch: false });
+  store.updateSettings({ hotkey: 'Ctrl+Alt+J', morningHour: 10, hidePreview: true, autoLaunch: false, closeBehavior: 'minimize' });
   const backup = store.backup();
   const { store: target } = setup();
   target.capture('已存在的便签');
@@ -113,6 +113,18 @@ test('backup round trip restores draft, deleted notes, associated tasks and sett
   assert.deepEqual(target.snapshot().tasks.map(omitRevision), store.snapshot().tasks.map(omitRevision));
   assert.deepEqual(target.snapshot().settings, store.snapshot().settings);
   assert.equal(target.draft(), '未保存');
+});
+
+test('legacy backups ask on close and invalid close actions cannot replace settings', () => {
+  const { store } = setup();
+  const backup = store.backup();
+  const oldSettings = { hotkey: 'Ctrl+Alt+J', morningHour: 10, hidePreview: true, autoLaunch: false };
+  store.restore({ ...backup, settings: oldSettings });
+  assert.deepEqual(store.settings(), { ...oldSettings, closeBehavior: 'ask' });
+  const saved = store.updateSettings({ ...store.settings(), closeBehavior: 'quit' });
+  assert.equal(store.backup().settings.closeBehavior, 'quit');
+  assert.throws(() => store.restore({ ...backup, settings: { ...oldSettings, closeBehavior: 'invalid' } }));
+  assert.deepEqual(store.settings(), saved);
 });
 
 test('changing or restoring a task never reuses old action tokens', () => {
