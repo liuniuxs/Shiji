@@ -1,10 +1,11 @@
 import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { Bell, Bold, Check, Eye, Heading2, List, PencilLine, RotateCcw, Trash2 } from 'lucide-react';
-import { BODY_LIMIT, locateQuote, noteTitle, TITLE_LIMIT } from '../shared';
+import { appendVoiceText, BODY_LIMIT, locateQuote, noteTitle, TITLE_LIMIT } from '../shared';
 import type { Note, Selection, Task } from '../shared';
 import { api, formatDate, keys, message, ReminderPicker, selectionOrLine } from './common';
 import { TaskRow } from './Tasks';
+import { VoiceCapture } from './VoiceCapture';
 
 export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask, flushRef }: {
   note: Note; newNote: boolean; tasks: Task[]; morning: number; focusTask?: { id: string; sequence: number }; openTask: (task: Task) => void;
@@ -149,7 +150,14 @@ export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask,
       <div className="note-date">{formatDate(note.createdAt)}</div>
       <input className="note-title-input" aria-label="笔记标题" placeholder={newNote ? '标题（可选）' : noteTitle({ title: '', body })} value={title} readOnly={isTrashed} maxLength={TITLE_LIMIT} onChange={(event) => queue(event.currentTarget.value, body)} onBlur={() => void flush().catch(() => {})} />
       {!isTrashed && <div className="edit-tools">
-        <div className="format-tools" aria-label="文本格式">
+        <div className="format-tools" aria-label="编辑工具">
+          <VoiceCapture disabled={preview} onText={(text) => {
+            const { title: currentTitle, body: currentBody } = content.current;
+            const next = appendVoiceText(currentBody, text);
+            if (next === null) throw new Error('正文空间不足，删减后可重试这段录音。');
+            queue(currentTitle, next);
+          }} />
+          <span className="tool-separator" />
           <button className="icon-button" aria-label="插入标题" title="标题" disabled={preview} onMouseDown={(event) => event.preventDefault()} onClick={() => format('heading')}><Heading2 size={17} /></button>
           <button className="icon-button" aria-label="加粗所选文字" title="加粗" disabled={preview} onMouseDown={(event) => event.preventDefault()} onClick={() => format('bold')}><Bold size={16} /></button>
           <button className="icon-button" aria-label="插入列表项" title="列表" disabled={preview} onMouseDown={(event) => event.preventDefault()} onClick={() => format('list')}><List size={17} /></button>

@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react';
-import { ArchiveRestore, Bell, Download, FolderOpen, HardDrive, Info, Keyboard, Save, ShieldCheck } from 'lucide-react';
+import { ArchiveRestore, Bell, Download, FolderOpen, HardDrive, Info, Keyboard, Mic, Save, ShieldCheck } from 'lucide-react';
 import { authorLinks } from '../shared';
 import type { AuthorLink, CloseBehavior, Runtime, Settings as Preferences } from '../shared';
 import { api, message } from './common';
+import { LiveVoiceKeyForm } from './LiveVoiceCapture';
 
 export function Settings({ initial, runtime, onRestored }: { initial: Preferences; runtime: Runtime; onRestored: () => void }) {
   const [value, setValue] = useState(initial);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [voiceConfigured, setVoiceConfigured] = useState<boolean>();
+  useEffect(() => { void api.liveVoiceConfigured().then(setVoiceConfigured).catch(() => setVoiceConfigured(false)); }, []);
   const changed = value.hotkey !== initial.hotkey || value.autoLaunch !== initial.autoLaunch || value.morningHour !== initial.morningHour || value.hidePreview !== initial.hidePreview || value.closeBehavior !== initial.closeBehavior;
   useEffect(() => {
     setValue((current) => ({ ...current, closeBehavior: initial.closeBehavior }));
@@ -38,6 +41,13 @@ export function Settings({ initial, runtime, onRestored }: { initial: Preference
         {Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{String(hour).padStart(2, '0')}:00</option>)}
       </select></label>
       <label className="setting-row"><span><strong>隐藏通知内容</strong><small>Windows 通知只显示通用提醒。</small></span><input type="checkbox" className="switch" checked={value.hidePreview} onChange={(event) => setValue({ ...value, hidePreview: event.currentTarget.checked })} /></label>
+    </section>
+    <section className="settings-card"><h2><Mic size={19} />实时语音转写</h2>
+      <div className="setting-row data-row voice-setting"><span><strong>阿里云百炼 · 北京地域</strong>
+        <small>在线录音会将麦克风音频发送给阿里云。密钥加密保存在这台电脑。</small>
+        {voiceConfigured && <small role="status">已配置密钥</small>}</span>
+        {voiceConfigured !== undefined && <LiveVoiceKeyForm configured={voiceConfigured} onSaved={setVoiceConfigured} />}
+      </div>
     </section>
     <section className="settings-card"><h2><HardDrive size={19} />本地数据</h2>
       <div className="setting-row data-row"><span><strong>完整备份</strong><small>包含笔记、任务、草稿和设置。</small></span><div className="setting-actions">

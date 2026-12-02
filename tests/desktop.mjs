@@ -267,6 +267,100 @@ try {
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('#main')).isMinimized()), true);
   const ball = floating.getByRole('button', { name: '打开速记' });
   const quick = await eventually(() => app.windows().find((window) => window.url().endsWith('#capture')), 'quick capture window ready');
+  const floatingBounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('#floating')).getBounds());
+  // Playwright sends renderer mouse events without moving the OS cursor.
+  const cursor = await app.evaluateHandle(({ screen }) => {
+    const original = screen.getCursorScreenPoint;
+    let point;
+    screen.getCursorScreenPoint = () => point ?? original.call(screen);
+    return { set: (next) => { point = next; }, restore: () => { screen.getCursorScreenPoint = original; } };
+  });
+  async function dragBall(x, y, expectedX = x) {
+    const from = await floatingBounds();
+    const box = await ball.boundingBox();
+    const center = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+    await cursor.evaluate(({ set }, point) => set(point), { x: from.x + center.x, y: from.y + center.y });
+    await floating.mouse.move(center.x, center.y);
+    await floating.mouse.down();
+    await cursor.evaluate(({ set }, point) => set(point), { x: x + center.x, y: y + center.y });
+    await floating.mouse.move(center.x + 1, center.y);
+    await eventually(async () => {
+      const bounds = await floatingBounds();
+      return Math.abs(bounds.x - x) <= 2 && Math.abs(bounds.y - y) <= 2;
+    }, 'floating ball follows the cursor during drag', 3_000);
+    await floating.mouse.up();
+    return eventually(async () => {
+      const bounds = await floatingBounds();
+      return Math.abs(bounds.x - expectedX) <= 2 && Math.abs(bounds.y - y) <= 2 && bounds;
+    }, 'floating ball settles at the released position', 3_000);
+  }
+  async function expectBallShape(docked) {
+    await eventually(() => ball.evaluate((button, docked) => {
+      const { width, height, right, top, left } = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      const hits = (x, y) => button.contains(document.elementFromPoint(x, y));
+      if (!docked) return width === 48 && height === 48 && style.borderTopRightRadius === '50%';
+      return width === 24 && height === 48 && Math.abs(right - innerWidth) <= 1 &&
+        style.borderTopLeftRadius === '24px' && style.borderBottomLeftRadius === '24px' &&
+        style.borderTopRightRadius === '0px' && style.borderBottomRightRadius === '0px' &&
+        hits(right - 2, top + 2) && hits(left + 2, top + 24) && !hits(left + 2, top + 2);
+    }, docked), docked ? 'docked button is a clickable left semicircle' : 'floating button is a full circle', 3_000);
+  }
+  async function dockBall(workArea, y) {
+    const right = workArea.x + workArea.width - 64;
+    const docked = await dragBall(right - 14, y, right - 2);
+    await expectBallShape(true);
+    const icon = await ball.boundingBox();
+    const rightInset = workArea.x + workArea.width - docked.x - icon.x - icon.width;
+    assert.ok(rightInset >= 0 && rightInset <= 4, `the semicircle stays inside the right edge, inset ${rightInset}`);
+    assert.ok(docked.x + icon.x >= workArea.x);
+    assert.ok(docked.y + icon.y >= workArea.y);
+    assert.ok(docked.y + icon.y + icon.height <= workArea.y + workArea.height);
+    assert.equal(await isVisible('floating'), true);
+    return docked;
+  }
+
+  let releasedBounds;
+  try {
+    const { bounds, workArea } = placement;
+    const left = workArea.x + 8;
+    const top = workArea.y + 8;
+    const bottom = workArea.y + workArea.height - bounds.height - 8;
+    const centerX = workArea.x + Math.floor((workArea.width - bounds.width) / 2);
+    const centerY = workArea.y + Math.floor((workArea.height - bounds.height) / 2);
+    await expectBallShape(false);
+    await dragBall(centerX, centerY);
+    await dragBall(left, top);
+    await dockBall(workArea, top);
+    await dragBall(left, bottom);
+    for (const area of await app.evaluate(({ screen }) => screen.getAllDisplays().map(({ workArea }) => workArea))) {
+      await dockBall(area, area.y + Math.floor(area.height / 2));
+    }
+    const docked = await dockBall(workArea, bottom);
+    await ball.click();
+    await eventually(() => isVisible('capture'), 'single click on a docked ball opens capture');
+    await quick.locator('textarea').press('Escape');
+    await eventually(() => isVisible('floating'), 'docked ball returns after capture');
+    assert.deepEqual(await floatingBounds(), docked);
+    await expectBallShape(true);
+    await ball.dblclick();
+    await eventually(() => isVisible('main'), 'double click on a docked ball restores main');
+    await main.locator('.window-controls button').first().click();
+    await eventually(() => isVisible('floating'), 'docked ball returns after minimizing main');
+    assert.deepEqual(await floatingBounds(), docked);
+    await expectBallShape(true);
+    releasedBounds = await dragBall(centerX, centerY);
+    await expectBallShape(false);
+  } finally {
+    await cursor.evaluate(({ restore }) => restore());
+    await cursor.dispose();
+  }
+  assert.ok(Math.abs(releasedBounds.width - placement.bounds.width) <= 2, 'repeated moves preserve the window size');
+  await setTimeout(600);
+  assert.deepEqual(await floatingBounds(), releasedBounds, 'floating ball stays at the center after release');
+  assert.equal(await isVisible('capture'), false, 'dragging does not open quick capture');
+  assert.equal(await isVisible('main'), false, 'dragging does not restore the main window');
+  console.log('PASS floating button becomes a clickable semicircle on each display and undocks as a circle');
   const text = quick.getByRole('textbox', { name: '记下一点什么' });
   if (shots) {
     await mkdir(shots, { recursive: true });
@@ -279,6 +373,7 @@ try {
   await text.fill('悬浮球速记测试');
   await text.press('Escape');
   await eventually(() => isVisible('floating'), 'ball returns after dismissing capture');
+  assert.deepEqual(await floatingBounds(), releasedBounds);
   await ball.click();
   await eventually(() => isVisible('capture'), 'capture reopened by floating button');
   assert.equal(await text.inputValue(), '悬浮球速记测试');
@@ -297,6 +392,7 @@ try {
   await main.getByRole('option', { name: /悬浮球速记测试/ }).waitFor();
   await main.getByRole('button', { name: '最小化' }).click();
   await eventually(() => isVisible('floating'), 'ball visible on repeat minimize');
+  assert.deepEqual(await floatingBounds(), releasedBounds);
   await ball.click();
   await quick.getByRole('button', { name: '打开拾记' }).click();
   await eventually(async () => await isVisible('main') && !(await isVisible('capture')) && !(await isVisible('floating')), 'capture can return to main without leaving the ball');

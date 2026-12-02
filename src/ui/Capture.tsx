@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bell, Check, CornerDownLeft, X } from 'lucide-react';
-import { BODY_LIMIT, defaults } from '../shared';
+import { appendVoiceText, BODY_LIMIT, defaults } from '../shared';
 import type { CaptureReminder, Selection } from '../shared';
+import { VoiceCapture } from './VoiceCapture';
 import { api, AppLogo, formatDate, keys, message, ReminderPicker, selectionOrLine, WindowControls } from './common';
 
 export function Capture() {
@@ -16,6 +17,7 @@ export function Capture() {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [enabled, setEnabled] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
 
   useEffect(() => {
     const focus = () => { if (ready.current) requestAnimationFrame(() => editor.current?.focus()); };
@@ -46,7 +48,7 @@ export function Capture() {
   }
 
   async function save() {
-    if (busy || !draftRef.current.trim()) return;
+    if (busy || voiceBusy || !draftRef.current.trim()) return;
     setBusy(true); setStatus('');
     try {
       await pending.current;
@@ -73,11 +75,16 @@ export function Capture() {
     <div className="capture-footer">
       <button className="plain small-action" title="打开主窗口" onClick={() => { void api.showMain(); void api.hide(); }}><ArrowUpRight size={16} /><span>打开拾记</span></button>
       <div className="capture-actions">
+        <VoiceCapture compact disabled={!enabled || busy} onBusy={setVoiceBusy} onText={(line) => {
+          const next = appendVoiceText(draftRef.current, line);
+          if (next === null) throw new Error('正文空间不足，删减后可重试这段录音。');
+          edit(next);
+        }} />
         <div className="picker-anchor">
           <button className="outline" disabled={!enabled || busy} onMouseDown={(event) => event.preventDefault()} onClick={selectReminder}><Bell size={16} />提醒</button>
           {picker && <ReminderPicker morningHour={morning} onCancel={() => setPicker(undefined)} onChoose={(dueAt) => { setDue({ ...picker, dueAt }); setPicker(undefined); setStatus(''); }} />}
         </div>
-        <button className="primary" disabled={busy || !text.trim()} onClick={() => void save()}><Check size={16} /> 保存 <kbd><span>Ctrl</span><CornerDownLeft size={12} /></kbd></button>
+        <button className="primary" disabled={busy || voiceBusy || !text.trim()} onClick={() => void save()}><Check size={16} /> 保存 <kbd><span>Ctrl</span><CornerDownLeft size={12} /></kbd></button>
       </div>
     </div>
   </div>;

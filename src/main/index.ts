@@ -1,14 +1,16 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, shell, Tray } from 'electron';
-import type { IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, screen, session, shell, Tray } from 'electron';
+import type { Display, IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, Point, SaveDialogOptions } from 'electron';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { authorLinks, channels, noteTitle, SNOOZE_MS } from '../shared';
 import type { CaptureReminder, NewTask, OpenTarget, Runtime, Settings, Task, TaskChange } from '../shared';
 import { Store, validateSettings } from './store';
+import { VoiceService } from './voice';
+import { dashScopeVoiceUrl, LiveVoiceSession } from './liveVoice';
 import { appUserModelId, parseReminderUri, scheme, toastXml } from './notifications';
 
 const testProfile = process.env.SHIJI_TEST_PROFILE;
@@ -26,12 +28,21 @@ const pendingNotifications = new Set<number>();
 const backupSizeLimit = 256 * 1024 * 1024;
 const runtime: Runtime = { version: app.getVersion(), hotkeyActive: false, nativeActions: false, notificationStatus: 'unavailable' };
 let store: Store;
+let voice: VoiceService;
+let liveVoice: { owner: Electron.WebContents; id: string; socket: LiveVoiceSession; release: () => void } | undefined;
 let main: BrowserWindow | null = null;
 let capture: BrowserWindow | null = null;
 let floating: BrowserWindow | null = null;
 let floatingReady = false;
 let floatingMode = false;
 let floatingClickTimer: NodeJS.Timeout | undefined;
+let floatingPlacement: { displayId: number; point: Point; docked: boolean } | undefined;
+let floatingDrag: { cursor: Point; origin: Point } | undefined;
+let suppressFloatingClick = false;
+const floatingWindowSize = 64;
+const floatingDragThreshold = 5;
+const floatingDockDistance = 24;
+const floatingDockInset = 2;
 let doubleClickTime = 500;
 let tray: Tray | null = null;
 let quitting = false;
@@ -72,6 +83,10 @@ function makeWindow(kind: 'main' | 'capture') {
     if (small || !mainReady) hideWindow(window);
     else window.webContents.send(channels.closeRequested, store.settings().closeBehavior);
   });
+  // Chromium can keep document.hidden false while a window with active microphone capture is hidden.
+  const notifyHidden = () => window.webContents.send(channels.windowHidden);
+  window.on('hide', notifyHidden);
+  window.on('minimize', notifyHidden);
   if (small) {
     window.on('hide', updateFloating);
   } else {
@@ -89,16 +104,22 @@ function makeWindow(kind: 'main' | 'capture') {
 
 function makeFloatingWindow() {
   const window = new BrowserWindow({
-    width: 64, height: 64, show: false, frame: false, transparent: true,
-    resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false, icon: asset('icon.ico'),
+    width: floatingWindowSize, height: floatingWindowSize, show: false, frame: false, transparent: true,
+    resizable: false, skipTaskbar: true, hasShadow: false, icon: asset('icon.ico'),
     title: '拾记 · 打开速记',
     webPreferences: { preload: join(__dirname, 'floating-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
+  // Keep the ball topmost even if the Windows taskbar is outside the topmost window group.
+  window.setAlwaysOnTop(true, process.platform === 'win32' ? 'pop-up-menu' : 'floating');
   window.once('ready-to-show', () => { floatingReady = true; updateFloating(); });
-  window.on('hide', cancelFloatingClick);
-  window.on('closed', () => { cancelFloatingClick(); floating = null; floatingReady = false; });
+  window.on('hide', resetFloatingInteraction);
+  window.on('closed', () => {
+    resetFloatingInteraction();
+    floating = null;
+    floatingReady = false;
+  });
   void window.loadFile(pagePath, { hash: 'floating' }).catch((error) => console.error('悬浮球载入失败', error));
   return window;
 }
@@ -118,6 +139,30 @@ function cancelFloatingClick() {
   floatingClickTimer = undefined;
 }
 
+function resetFloatingInteraction() {
+  cancelFloatingClick();
+  floatingDrag = undefined;
+  suppressFloatingClick = false;
+}
+
+function placeFloating(window: BrowserWindow, display: Display, point: Point, mode: 'free' | 'dock' | 'release') {
+  const workArea = display.workArea;
+  const bounds = window.getBounds();
+  const right = workArea.x + Math.max(0, workArea.width - floatingWindowSize);
+  const bottom = workArea.y + Math.max(0, workArea.height - floatingWindowSize);
+  const x = Math.max(workArea.x, Math.min(point.x, right));
+  const y = Math.max(workArea.y, Math.min(point.y, bottom));
+  const docked = mode === 'dock' || (mode === 'release' && right - x <= floatingDockDistance);
+  // Keep the semicircle inside the work area after Windows rounds the window position.
+  const dockX = Math.max(workArea.x, right - floatingDockInset);
+  const position = { x: docked ? dockX : x, y };
+  if (bounds.x !== position.x || bounds.y !== position.y) {
+    // Reuse the requested size so repeated moves cannot compound Windows DPI rounding.
+    window.setBounds({ ...position, width: floatingWindowSize, height: floatingWindowSize });
+  }
+  return { displayId: display.id, point: position, docked };
+}
+
 function updateFloating() {
   if (quitting || !floatingMode || !main || requestedCapture || capture?.isVisible()) {
     floating?.hide();
@@ -125,9 +170,16 @@ function updateFloating() {
   }
   if (!floating) floating = makeFloatingWindow();
   if (!floatingReady) return;
-  const { x, y, width, height } = screen.getDisplayMatching(main.getNormalBounds()).workArea;
-  const [w, h] = floating.getSize();
-  floating.setPosition(x + Math.max(0, width - w - 16), y + Math.max(0, height - h - 24));
+  const display = floatingPlacement && screen.getAllDisplays().find(({ id }) => id === floatingPlacement?.displayId);
+  if (display && floatingPlacement) {
+    floatingPlacement = placeFloating(floating, display, floatingPlacement.point, floatingPlacement.docked ? 'dock' : 'free');
+  } else {
+    floatingPlacement = undefined;
+    const mainDisplay = screen.getDisplayMatching(main.getNormalBounds());
+    const { x, y, width, height } = mainDisplay.workArea;
+    placeFloating(floating, mainDisplay, { x: x + width - floatingWindowSize - 16, y: y + height - floatingWindowSize - 24 }, 'free');
+  }
+  floating.webContents.send(channels.floatingDocked, floatingPlacement?.docked ?? false);
   if (!floating.isVisible()) floating.showInactive();
 }
 
@@ -226,7 +278,7 @@ function applyLogin(settings: Settings) {
   app.setLoginItemSettings({ ...loginOptions(), openAtLogin: settings.autoLaunch });
 }
 
-function windowFor(event: IpcMainInvokeEvent) {
+function windowFor(event: IpcMainInvokeEvent | IpcMainEvent) {
   const window = BrowserWindow.fromWebContents(event.sender);
   const frame = event.senderFrame;
   if (!frame || frame.parent || (window !== main && window !== capture) || !frame.url.startsWith(`${pageUrl}#`)) throw new Error('无法访问此操作。');
@@ -245,6 +297,76 @@ async function atomicWrite(path: string, content: string) {
   } finally {
     await unlink(temp).catch(() => {});
   }
+}
+
+function liveVoiceKeyPath() {
+  return join(app.getPath('userData'), 'live-voice.key');
+}
+
+function liveVoiceKey() {
+  try {
+    return safeStorage.decryptString(Buffer.from(readFileSync(liveVoiceKeyPath(), 'utf8'), 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+function registerLiveVoice() {
+  handle(channels.liveVoiceConfigured, () => !!liveVoiceKey());
+  handle(channels.liveVoiceKey, async (_, key: unknown) => {
+    if (typeof key !== 'string' || key.length > 256 || (key && !/^sk-[a-z0-9_-]+$/i.test(key))) {
+      throw new Error('请输入有效的阿里云百炼 API Key。');
+    }
+    const path = liveVoiceKeyPath();
+    if (!key) {
+      await unlink(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+      return;
+    }
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 暂时无法加密保存 API Key。');
+    await atomicWrite(path, safeStorage.encryptString(key).toString('base64'));
+  });
+  handle(channels.liveVoiceStart, async (window, id: unknown) => {
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) throw new Error('实时录音会话无效。');
+    if (liveVoice) throw new Error('另一个编辑窗口正在录音，请先结束那段录音。');
+    const key = liveVoiceKey();
+    if (!key) throw new Error('请先配置百炼 API Key。');
+    const owner = window.webContents;
+    const testUrl = testProfile && process.env.SHIJI_TEST_VOICE_WS;
+    const url = testUrl && /^ws:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(testUrl) ? testUrl : dashScopeVoiceUrl;
+    const release = () => {
+      if (liveVoice?.socket === socket) liveVoice = undefined;
+      owner.removeListener('destroyed', lost);
+      owner.removeListener('render-process-gone', lost);
+    };
+    const lost = () => { socket.cancel(); release(); };
+    const socket = new LiveVoiceSession(id, url, key, (update) => {
+      if (update.kind === 'error' || update.kind === 'finished') release();
+      if (!owner.isDestroyed()) owner.send(channels.liveVoiceUpdate, update);
+    });
+    liveVoice = { owner, id, socket, release };
+    owner.once('destroyed', lost);
+    owner.once('render-process-gone', lost);
+    try {
+      await socket.start();
+    } catch (error) {
+      release();
+      throw error;
+    }
+  });
+  ipcMain.on(channels.liveVoiceAudio, (event, id: unknown, audio: unknown) => {
+    if (liveVoice?.owner !== event.sender || liveVoice.id !== id) return;
+    try { windowFor(event); } catch { return; }
+    liveVoice.socket.push(audio);
+  });
+  handle(channels.liveVoiceFinish, (window, id: unknown) => {
+    if (liveVoice?.owner === window.webContents && liveVoice.id === id) liveVoice.socket.finish();
+  });
+  handle(channels.liveVoiceCancel, (window, id: unknown) => {
+    if (liveVoice?.owner !== window.webContents || liveVoice.id !== id) return;
+    const current = liveVoice;
+    current.socket.cancel();
+    current.release();
+  });
 }
 
 function backupJson() {
@@ -373,14 +495,45 @@ function checkReminders() {
   }
 }
 
-function setupIPC() {
-  ipcMain.on(channels.floatingClick, (event, clickCount: unknown) => {
-    const frame = event.senderFrame;
-    if (!floating?.isVisible() || event.sender !== floating.webContents || !frame || frame.parent || frame.url !== `${pageUrl}#floating`) return;
-    if (clickCount !== 0 && clickCount !== 1 && clickCount !== 2) return;
+function floatingSender(event: IpcMainEvent) {
+  const frame = event.senderFrame;
+  if (floating?.isVisible() && event.sender === floating.webContents && frame && !frame.parent && frame.url === `${pageUrl}#floating`) return floating;
+}
 
+function setupIPC() {
+  ipcMain.on(channels.floatingDrag, (event, phase: unknown) => {
+    const window = floatingSender(event);
+    if (!window) return;
+    if (phase === 'start') {
+      const { x, y } = window.getBounds();
+      floatingDrag = { cursor: screen.getCursorScreenPoint(), origin: { x, y } };
+      suppressFloatingClick = false;
+    } else if (phase === 'cancel') {
+      floatingDrag = undefined;
+    } else if (floatingDrag && (phase === 'move' || phase === 'end')) {
+      const cursor = screen.getCursorScreenPoint();
+      const dx = cursor.x - floatingDrag.cursor.x;
+      const dy = cursor.y - floatingDrag.cursor.y;
+      if (suppressFloatingClick || Math.max(Math.abs(dx), Math.abs(dy)) >= floatingDragThreshold) {
+        suppressFloatingClick = true;
+        cancelFloatingClick();
+        const position = { x: floatingDrag.origin.x + dx, y: floatingDrag.origin.y + dy };
+        const dockedBeforeDrag = floatingPlacement?.docked ?? false;
+        floatingPlacement = placeFloating(window, screen.getDisplayNearestPoint(cursor), position, phase === 'end' ? 'release' : 'free');
+        if (floatingPlacement.docked !== dockedBeforeDrag) {
+          window.webContents.send(channels.floatingDocked, floatingPlacement.docked);
+        }
+      }
+      if (phase === 'end') floatingDrag = undefined;
+    }
+  });
+  ipcMain.on(channels.floatingClick, (event, clickCount: unknown) => {
+    if (!floatingSender(event) || (clickCount !== 0 && clickCount !== 1 && clickCount !== 2)) return;
+    if (suppressFloatingClick && clickCount !== 0) return;
+
+    const doubleClick = clickCount === 2 && floatingClickTimer !== undefined;
     cancelFloatingClick();
-    if (clickCount === 2) {
+    if (doubleClick) {
       showMain();
     } else if (clickCount === 0) {
       showCapture();
@@ -399,6 +552,19 @@ function setupIPC() {
   handle(channels.snapshot, () => store.snapshot());
   handle(channels.runtime, () => ({ ...runtime }));
   handle(channels.draft, () => store.draft());
+  handle(channels.voiceStatus, () => voice.status());
+  const voiceProgress = (progress: import('../shared').VoiceProgress) => emit(channels.voiceProgress, progress);
+  handle(channels.voicePrepare, () => voice.prepare(voiceProgress));
+  handle(channels.voiceImport, async (window) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+      title: '选择两个语音组件压缩包', properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '语音组件压缩包', extensions: ['bz2'] }],
+    });
+    if (canceled) return false;
+    await voice.prepare(voiceProgress, filePaths);
+    return true;
+  });
+  handle(channels.voiceTranscribe, (_, audio: unknown) => voice.transcribe(audio));
   handle(channels.saveDraft, (_, text: string) => store.saveDraft(text));
   handle(channels.capture, (_, text: string, reminder?: CaptureReminder) => {
     const note = store.capture(text, reminder); broadcast(); checkReminders(); return note;
@@ -547,12 +713,23 @@ else {
     const dataDir = app.getPath('userData');
     await mkdir(dataDir, { recursive: true });
     store = new Store(join(dataDir, 'shiji.sqlite'));
+    voice = new VoiceService(join(dataDir, 'voice'), (url, init) => net.fetch(url, init));
+    const trustedMediaFrame = (contents: Electron.WebContents | null, frame: boolean, url?: string) =>
+      frame && ((contents === main?.webContents && url === pageUrl + '#main') ||
+        (contents === capture?.webContents && url === pageUrl + '#capture'));
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
+      permission === 'media' && details.mediaType === 'audio' && trustedMediaFrame(contents, details.isMainFrame, details.requestingUrl));
+    session.defaultSession.setPermissionRequestHandler((contents, permission, respond, details) => {
+      respond(permission === 'media' && 'mediaTypes' in details && details.mediaTypes?.length === 1 &&
+        details.mediaTypes[0] === 'audio' && trustedMediaFrame(contents, details.isMainFrame, details.requestingUrl));
+    });
     runtime.notificationStatus = Notification.isSupported() ? 'ready' : 'unavailable';
     if ((!testProfile || testNative) && app.isPackaged) {
       const executable = installedExe();
       runtime.nativeActions = app.isDefaultProtocolClient(scheme, executable) || app.setAsDefaultProtocolClient(scheme, executable);
     }
     setupIPC();
+    registerLiveVoice();
     applyHotkey(store.settings().hotkey, false);
     setupTray();
     screen.on('display-added', updateFloating);
