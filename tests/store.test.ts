@@ -98,7 +98,7 @@ test('backup round trip restores draft, deleted notes, associated tasks and sett
   store.createTask({ noteId: note.id, start: 0, end: 4, dueAt: start });
   store.setTrashed(note.id, true);
   store.saveDraft('未保存');
-  store.updateSettings({ hotkey: 'Ctrl+Alt+J', morningHour: 10, hidePreview: true, autoLaunch: false, closeBehavior: 'minimize' });
+  store.updateSettings({ hotkey: 'Ctrl+Alt+J', morningHour: 10, hidePreview: true, autoLaunch: false, closeBehavior: 'minimize', theme: 'sage' });
   const backup = store.backup();
   const { store: target } = setup();
   target.capture('已存在的便签');
@@ -115,16 +115,32 @@ test('backup round trip restores draft, deleted notes, associated tasks and sett
   assert.equal(target.draft(), '未保存');
 });
 
-test('legacy backups ask on close and invalid close actions cannot replace settings', () => {
+test('older settings default to classic and invalid theme IDs cannot replace settings', () => {
   const { store } = setup();
   const backup = store.backup();
   const oldSettings = { hotkey: 'Ctrl+Alt+J', morningHour: 10, hidePreview: true, autoLaunch: false };
+  assert.equal(store.settings().theme, 'classic');
   store.restore({ ...backup, settings: oldSettings });
-  assert.deepEqual(store.settings(), { ...oldSettings, closeBehavior: 'ask' });
+  assert.deepEqual(store.settings(), { ...oldSettings, closeBehavior: 'ask', theme: 'classic' });
   const saved = store.updateSettings({ ...store.settings(), closeBehavior: 'quit' });
   assert.equal(store.backup().settings.closeBehavior, 'quit');
   assert.throws(() => store.restore({ ...backup, settings: { ...oldSettings, closeBehavior: 'invalid' } }));
+  for (const theme of ['unknown', '__proto__', null]) {
+    assert.throws(() => store.restore({ ...backup, settings: { ...oldSettings, theme } }));
+  }
   assert.deepEqual(store.settings(), saved);
+});
+
+test('unknown themes in a newer SQLite profile fall back to classic when reading settings', () => {
+  const { store, path } = setup();
+  const oldSettings = { ...store.settings(), hotkey: 'Ctrl+Alt+J' };
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run('settings', JSON.stringify({ ...oldSettings, theme: 'future-palette' }));
+  } finally { db.close(); }
+  assert.deepEqual(store.settings(), oldSettings);
+  assert.doesNotThrow(() => store.restore(store.backup()));
+  assert.equal(store.updateSettings({ ...store.settings(), morningHour: 10 }).morningHour, 10);
 });
 
 test('changing or restoring a task never reuses old action tokens', () => {

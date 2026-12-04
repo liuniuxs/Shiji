@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { channels } from '../shared';
+import './appearance-preload';
 import type { DesktopAPI } from '../shared';
 
 function subscribe<T>(channel: string, listener: (value: T) => void) {
@@ -31,6 +32,7 @@ const desktop: DesktopAPI = {
   createTask: (input) => ipcRenderer.invoke(channels.createTask, input),
   changeTask: (id, revision, change) => ipcRenderer.invoke(channels.changeTask, id, revision, change),
   settings: (value) => ipcRenderer.invoke(channels.settings, value),
+  setTheme: (theme) => ipcRenderer.invoke(channels.setTheme, theme),
   backup: () => ipcRenderer.invoke(channels.backup), restore: () => ipcRenderer.invoke(channels.restore),
   exportMarkdown: () => ipcRenderer.invoke(channels.export),
   hide: () => ipcRenderer.invoke(channels.hide), showMain: (target) => ipcRenderer.invoke(channels.showMain, target),

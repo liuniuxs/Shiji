@@ -13,6 +13,29 @@ const shots = process.env.SHIJI_SCREENSHOTS;
 const electronEnv = { ...process.env, SHIJI_TEST_PROFILE: profile, ELECTRON_ENABLE_LOGGING: '1' };
 let app;
 
+function expectTheme(windows, theme) {
+  return Promise.all(windows.map((window) => eventually(() => window.evaluate((id) => document.documentElement.dataset.theme === id, theme), `renderer applies ${theme} theme`)));
+}
+
+async function checkThemeContrast(window, theme, scheme) {
+  const pairs = await window.evaluate(() => {
+    const variables = getComputedStyle(document.documentElement);
+    const ctx = document.createElement('canvas').getContext('2d');
+    const luminance = (color) => {
+      ctx.fillStyle = color.startsWith('--') ? variables.getPropertyValue(color).trim() : color;
+      ctx.fillRect(0, 0, 1, 1);
+      const rgb = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => value / 255);
+      const [red, green, blue] = rgb.map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    return [['--ink', '--canvas'], ['--ink', '--paper'], ['--ink', '--panel'], ['--subtle', '--chrome'], ['--subtle', '--hover'], ['--primary', '--tint'], ['white', '--action'], ['white', '--action-hover']].map(([ink, paper]) => {
+      const [low, high] = [luminance(ink), luminance(paper)].sort((a, b) => a - b);
+      return { ink, paper, ratio: (high + 0.05) / (low + 0.05) };
+    });
+  });
+  for (const { ink, paper, ratio } of pairs) assert.ok(ratio >= 4.5, `${theme} ${scheme}: ${ink} on ${paper} has ${ratio.toFixed(2)}:1 contrast`);
+}
+
 async function eventually(fn, label, timeout = 12_000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
@@ -40,6 +63,7 @@ async function protocol(task, action) {
 }
 
 try {
+  if (shots) await mkdir(shots, { recursive: true });
   let main = await start();
   const isVisible = (kind) => app.evaluate(({ BrowserWindow }, kind) => BrowserWindow.getAllWindows().some((window) => window.webContents.getURL().endsWith(`#${kind}`) && window.isVisible()), kind);
   const snapshot = () => main.evaluate(() => window.desktop.snapshot());
@@ -124,18 +148,62 @@ try {
   await title.fill('客户报价跟进');
   await body.fill(`${initialBody}\n请抄送采购`);
   await main.getByRole('button', { name: '设置', exact: true }).click();
-  const themedWindows = [main, emptyCapture];
+  const floatingPage = await eventually(() => app.windows().find((window) => window.url().endsWith('#floating')), 'floating renderer ready');
+  const themedWindows = [main, emptyCapture, floatingPage];
   await Promise.all(themedWindows.map((window) => window.emulateMedia({ colorScheme: null })));
   const expectScheme = (scheme) => Promise.all(themedWindows.map((window) => eventually(() => window.evaluate((expected) => getComputedStyle(document.documentElement).colorScheme === expected, scheme), `renderer follows ${scheme} system appearance`)));
-  await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark'; });
-  try {
-    await expectScheme('dark');
-    if (shots) await main.screenshot({ path: join(shots, '拾记-深色设置.png') });
-  } finally {
-    await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'light'; });
+  const appearance = main.getByRole('radiogroup', { name: '外观' });
+  const themeOptions = appearance.getByRole('radio');
+  assert.equal(await themeOptions.count(), 8);
+  assert.ok(await themeOptions.first().isChecked());
+  await expectTheme(themedWindows, 'classic');
+  const accent = () => main.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--primary').trim());
+  const classicAccent = await accent();
+  const finalTheme = await themeOptions.evaluateAll(async ([first, second]) => {
+    second.click();
+    first.click();
+    return (await window.desktop.snapshot()).settings.theme;
+  });
+  assert.equal(finalTheme, 'classic', 'two selections before an IPC response preserve the last choice');
+  await expectTheme(themedWindows, 'classic');
+  const hotkeyDraft = main.getByRole('textbox', { name: '全局速记快捷键' });
+  const savedHotkey = await hotkeyDraft.inputValue();
+  await hotkeyDraft.fill('Ctrl+Alt+K');
+  await themeOptions.first().press('ArrowRight');
+  await expectTheme(themedWindows, 'ink-blue');
+  await eventually(() => themeOptions.nth(1).isChecked(), 'keyboard selects the next palette');
+  assert.equal((await snapshot()).settings.theme, 'ink-blue');
+  assert.notEqual(await accent(), classicAccent);
+  assert.equal(await hotkeyDraft.inputValue(), 'Ctrl+Alt+K');
+  assert.equal((await snapshot()).settings.hotkey, savedHotkey);
+  await hotkeyDraft.fill(savedHotkey);
+  const labels = await appearance.locator('.theme-label').allTextContents();
+  const ids = await themeOptions.evaluateAll((options) => options.map((option) => option.value));
+  for (const scheme of ['dark', 'light']) {
+    await app.evaluate(({ nativeTheme }, scheme) => { nativeTheme.themeSource = scheme; }, scheme);
+    await expectScheme(scheme);
+    for (const [index, id] of ids.entries()) {
+      await appearance.getByText(labels[index], { exact: true }).click();
+      await expectTheme(themedWindows, id);
+      await checkThemeContrast(main, id, scheme);
+    }
+    await appearance.getByText('珊瑚红', { exact: true }).click();
+    await expectTheme(themedWindows, 'coral');
+    assert.ok(await floatingPage.locator('.floating-capture').evaluate((ball) => getComputedStyle(ball).backgroundImage.startsWith('linear-gradient')));
+    if (shots) await main.screenshot({ path: join(shots, `拾记-换肤-${scheme}.png`) });
   }
-  await expectScheme('light');
-  console.log('PASS main and quick capture follow Electron system appearance changes');
+  await Promise.all([main, floatingPage].map((window) => window.emulateMedia({ forcedColors: 'active' })));
+  try {
+    assert.ok(await appearance.locator('input:checked + .theme-preview svg').isVisible());
+    const highContrastBall = await floatingPage.locator('.floating-capture').evaluate((button) => {
+      const style = getComputedStyle(button);
+      return style.backgroundImage === 'none' && style.color !== style.backgroundColor && getComputedStyle(button.querySelector('svg')).display === 'block';
+    });
+    assert.ok(highContrastBall);
+  } finally {
+    await Promise.all([main, floatingPage].map((window) => window.emulateMedia({ forcedColors: null })));
+  }
+  console.log('PASS keyboard theme selection, immediate persistence, unsaved setting protection, all window themes, and contrast in both modes');
   const changed = await eventually(async () => (await snapshot()).notes.find((note) => note.id === saved.id && note.title === '客户报价跟进' && note.body.endsWith('请抄送采购')), 'latest edit saved after leaving the editor');
   assert.equal(changed.id, saved.id);
   await main.getByRole('button', { name: /全部笔记/ }).click();
@@ -277,6 +345,9 @@ try {
   await main.getByRole('option', { name: /客户报价跟进/ }).waitFor();
   assert.equal((await snapshot()).settings.hotkey, 'Ctrl+Alt+J');
   assert.equal((await snapshot()).settings.closeBehavior, 'minimize');
+  assert.equal((await snapshot()).settings.theme, 'coral');
+  assert.equal(await main.evaluate(() => window.appearance.theme), 'coral');
+  await expectTheme([main], 'coral');
   const sqlite = await readFile(join(profile, 'shiji.sqlite'));
   assert.equal(sqlite.subarray(0, 16).toString(), 'SQLite format 3\x00');
   console.log('PASS restart persistence and SQLite file format');
@@ -370,6 +441,10 @@ try {
       await dockBall(area, area.y + Math.floor(area.height / 2));
     }
     const docked = await dockBall(workArea, bottom);
+    await expectTheme([floating], 'coral');
+    assert.equal(await floating.evaluate(() => window.appearance.theme), 'coral');
+    assert.ok(await ball.evaluate((button) => getComputedStyle(button).backgroundImage.startsWith('linear-gradient') && getComputedStyle(button.querySelector('svg')).display === 'block'));
+    if (shots) await floating.screenshot({ path: join(shots, '拾记-换肤半球.png'), omitBackground: true });
     await ball.click();
     await eventually(() => isVisible('capture'), 'single click on a docked ball opens capture');
     await quick.locator('textarea').press('Escape');
@@ -396,7 +471,6 @@ try {
   console.log('PASS floating button becomes a clickable semicircle on each display and undocks as a circle');
   const text = quick.getByRole('textbox', { name: '记下一点什么' });
   if (shots) {
-    await mkdir(shots, { recursive: true });
     await floating.screenshot({ path: join(shots, '拾记-悬浮球.png'), omitBackground: true });
   }
   const recentBodies = [

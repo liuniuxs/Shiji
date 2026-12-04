@@ -2,13 +2,19 @@ import floatingIcon from '../../assets/floating.png';
 import { NotebookPen } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import type { DesktopAPI, FloatingDragPhase } from '../shared';
+import type { ThemeId } from '../themes';
 import { Capture } from './Capture';
 import { Workspace } from './Workspace';
 import './styles.css';
+import './themes.css';
 
 declare global {
   interface Window {
     desktop: DesktopAPI;
+    appearance: {
+      theme: ThemeId;
+      onThemeChanged(callback: (theme: ThemeId) => void): void;
+    };
     floatingButton: {
       click(clickCount: number): void;
       drag(phase: FloatingDragPhase): void;
@@ -16,6 +22,10 @@ declare global {
     };
   }
 }
+
+const applyTheme = (theme: ThemeId) => { document.documentElement.dataset.theme = theme; };
+applyTheme(window.appearance.theme);
+window.appearance.onThemeChanged(applyTheme);
 
 const root = createRoot(document.getElementById('root')!);
 switch (window.location.hash) {

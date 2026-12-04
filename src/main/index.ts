@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { authorLinks, channels, noteTitle, SNOOZE_MS } from '../shared';
 import type { CaptureReminder, NewTask, OpenTarget, Runtime, Settings, Task, TaskChange } from '../shared';
 import { Store, validateSettings } from './store';
+import { isThemeId, themeArgument } from '../themes';
 import { VoiceService } from './voice';
 import { dashScopeVoiceUrl, LiveVoiceSession } from './liveVoice';
 import { appUserModelId, parseReminderUri, scheme, toastXml } from './notifications';
@@ -67,6 +68,12 @@ function emit(channel: string, ...args: unknown[]) {
 function broadcast() { emit(channels.changed, store.snapshot()); }
 function runtimeChanged() { emit(channels.runtimeChanged, { ...runtime }); }
 
+function themeChanged() {
+  const { theme } = store.settings();
+  emit(channels.themeChanged, theme);
+  floating?.webContents.send(channels.themeChanged, theme);
+}
+
 function makeWindow(kind: 'main' | 'capture') {
   const small = kind === 'capture';
   const window = new BrowserWindow({
@@ -75,7 +82,8 @@ function makeWindow(kind: 'main' | 'capture') {
     show: false, frame: false, autoHideMenuBar: true, skipTaskbar: small, alwaysOnTop: small,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#24212d' : '#ffffff', icon: asset('icon.ico'),
     title: small ? '速记 · 拾记' : '拾记',
-    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+      additionalArguments: [`${themeArgument}${store.settings().theme}`] },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -109,13 +117,18 @@ function makeFloatingWindow() {
     width: floatingWindowSize, height: floatingWindowSize, show: false, frame: false, transparent: true,
     resizable: false, skipTaskbar: true, hasShadow: false, icon: asset('icon.ico'),
     title: '拾记 · 打开速记',
-    webPreferences: { preload: join(__dirname, 'floating-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { preload: join(__dirname, 'floating-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false,
+      additionalArguments: [`${themeArgument}${store.settings().theme}`] },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   // Keep the ball topmost even if the Windows taskbar is outside the topmost window group.
   window.setAlwaysOnTop(true, process.platform === 'win32' ? 'pop-up-menu' : 'floating');
-  window.once('ready-to-show', () => { floatingReady = true; updateFloating(); });
+  window.once('ready-to-show', () => {
+    floatingReady = true;
+    window.webContents.send(channels.themeChanged, store.settings().theme);
+    updateFloating();
+  });
   window.on('hide', resetFloatingInteraction);
   window.on('closed', () => {
     resetFloatingInteraction();
@@ -575,6 +588,7 @@ function setupIPC() {
     }
   });
   handle(channels.ready, (window) => {
+    window.webContents.send(channels.themeChanged, store.settings().theme);
     if (window === main) {
       mainReady = true;
       if (!floatingMode) reveal(window);
@@ -618,9 +632,17 @@ function setupIPC() {
     if (task) { closeToast(id); broadcast(); checkReminders(); }
     return task;
   });
-  handle(channels.settings, (_, input: Settings) => {
-    const settings = validateSettings(input);
+  handle(channels.setTheme, (window, theme: unknown) => {
+    if (window !== main || !isThemeId(theme)) throw new Error('无法识别这个配色主题。');
     const previous = store.settings();
+    if (theme === previous.theme) return;
+    store.updateSettings({ ...previous, theme });
+    themeChanged();
+    broadcast();
+  });
+  handle(channels.settings, (_, input: Omit<Settings, 'theme'>) => {
+    const previous = store.settings();
+    const settings = validateSettings({ ...input, theme: previous.theme });
     applyHotkey(settings.hotkey, true);
     const loginChanged = settings.autoLaunch !== previous.autoLaunch;
     try {
@@ -660,6 +682,7 @@ function setupIPC() {
     applyHotkey(settings.hotkey, false);
     try { setLoginEnabled(settings.autoLaunch); } catch (error) { console.error('无法恢复开机启动选项', error); }
     emit(channels.draftRestored, store.draft());
+    themeChanged();
     broadcast(); runtimeChanged(); checkReminders();
     return true;
   });

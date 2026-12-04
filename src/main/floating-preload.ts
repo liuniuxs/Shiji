@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { channels } from '../shared';
+import './appearance-preload';
 import type { FloatingDragPhase } from '../shared';
 
 contextBridge.exposeInMainWorld('floatingButton', {

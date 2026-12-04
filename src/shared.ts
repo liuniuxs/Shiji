@@ -1,3 +1,6 @@
+import { defaultTheme } from './themes';
+import type { ThemeId } from './themes';
+
 export interface Note {
   id: string;
   title: string;
@@ -33,6 +36,7 @@ export interface Settings {
   hidePreview: boolean;
   autoLaunch: boolean;
   closeBehavior: CloseBehavior;
+  theme: ThemeId;
 }
 
 export interface Snapshot { notes: Note[]; tasks: Task[]; settings: Settings }
@@ -41,7 +45,7 @@ export interface Runtime { version: string; hotkeyActive: boolean; nativeActions
 export interface OpenTarget { newNote?: true; noteId?: string; taskId?: string; view?: 'today' | 'notes' }
 export interface MarkdownExport { count: number; folder: string }
 
-export const defaults: Settings = { hotkey: 'Ctrl+Alt+N', morningHour: 9, hidePreview: false, autoLaunch: false, closeBehavior: 'ask' };
+export const defaults: Settings = { hotkey: 'Ctrl+Alt+N', morningHour: 9, hidePreview: false, autoLaunch: false, closeBehavior: 'ask', theme: defaultTheme };
 export const BODY_LIMIT = 250_000;
 export const VOICE_SAMPLE_RATE = 16_000;
 export const VOICE_MAX_SECONDS = 60;
@@ -77,6 +81,7 @@ export const channels = {
   windowHidden: 'shiji:window-hidden',
   draft: 'shiji:draft', saveDraft: 'shiji:save-draft', capture: 'shiji:capture',
   updateNote: 'shiji:update-note', trash: 'shiji:trash', createTask: 'shiji:create-task', changeTask: 'shiji:change-task',
+  setTheme: 'shiji:set-theme', themeChanged: 'shiji:theme-changed',
   settings: 'shiji:settings', backup: 'shiji:backup', restore: 'shiji:restore', export: 'shiji:export',
   floatingClick: 'shiji:floating-click', floatingDrag: 'shiji:floating-drag', floatingDocked: 'shiji:floating-docked',
   hide: 'shiji:hide', showMain: 'shiji:show-main', minimize: 'shiji:minimize',
@@ -110,7 +115,8 @@ export interface DesktopAPI {
   trash(id: string, deleted: boolean): Promise<void>;
   createTask(input: NewTask): Promise<Task>;
   changeTask(id: string, revision: number, change: TaskChange): Promise<Task | null>;
-  settings(value: Settings): Promise<Settings>;
+  settings(value: Omit<Settings, 'theme'>): Promise<Settings>;
+  setTheme(theme: ThemeId): Promise<void>;
   backup(): Promise<boolean>;
   restore(): Promise<boolean>;
   exportMarkdown(): Promise<MarkdownExport | null>;

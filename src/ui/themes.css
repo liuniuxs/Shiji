@@ -1,0 +1,93 @@
+:root[data-theme="ink-blue"] {
+  --theme-base: #dad7d0;
+  --theme-deep: #242a38;
+  --theme-accent: #3d578e;
+  --theme-accent-dark: #a7bef0;
+  --theme-button-dark: #435b95;
+}
+:root[data-theme="cobalt"] {
+  --theme-base: #ccc776;
+  --theme-deep: #222940;
+  --theme-accent: #2b41a7;
+  --theme-accent-dark: #a8baff;
+  --theme-button-dark: #4257b1;
+}
+:root[data-theme="sage"] {
+  --theme-base: #c8daad;
+  --theme-deep: #263023;
+  --theme-accent: #41603c;
+  --theme-accent-dark: #b6d59c;
+  --theme-button-dark: #4a6540;
+}
+:root[data-theme="slate"] {
+  --theme-base: #9ba7b0;
+  --theme-deep: #292c38;
+  --theme-accent: #555b7d;
+  --theme-accent-dark: #bbc1e6;
+  --theme-button-dark: #5a5f80;
+}
+:root[data-theme="coral"] {
+  --theme-base: #f5c2af;
+  --theme-deep: #39262b;
+  --theme-accent: #ad333c;
+  --theme-accent-dark: #ffaeb6;
+  --theme-button-dark: #a53845;
+}
+:root[data-theme="terracotta"] {
+  --theme-base: #f1ecce;
+  --theme-deep: #342921;
+  --theme-accent: #91472d;
+  --theme-accent-dark: #f5b69a;
+  --theme-button-dark: #934e34;
+}
+:root[data-theme="walnut"] {
+  --theme-base: #c5b49b;
+  --theme-deep: #302822;
+  --theme-accent: #70452b;
+  --theme-accent-dark: #e6ba96;
+  --theme-button-dark: #875939;
+}
+:root[data-theme]:not([data-theme="classic"]) {
+  --canvas: color-mix(in srgb, white 78%, var(--theme-base));
+  --paper: color-mix(in srgb, white 96%, var(--theme-base));
+  --panel: color-mix(in srgb, white 88%, var(--theme-base));
+  --chrome: color-mix(in srgb, white 66%, var(--theme-base));
+  --edge: color-mix(in srgb, var(--canvas) 82%, var(--theme-accent));
+  --control-edge: color-mix(in srgb, var(--canvas) 65%, var(--theme-accent));
+  --hover: color-mix(in srgb, var(--chrome) 91%, var(--theme-accent));
+  --subtle: color-mix(in srgb, var(--theme-deep) 82%, white);
+  --ink: color-mix(in srgb, var(--theme-deep) 78%, #121417);
+  --soft-ink: color-mix(in srgb, var(--theme-deep) 90%, white);
+  --primary: var(--theme-accent);
+  --primary-hover: color-mix(in srgb, var(--theme-accent) 82%, black);
+  --tint: color-mix(in srgb, var(--panel) 84%, var(--theme-accent));
+  --action: var(--theme-accent);
+  --action-hover: var(--primary-hover);
+  --switch-off: #777780;
+  --overlay: color-mix(in srgb, var(--theme-deep) 35%, transparent);
+  --popover-shadow: 0 8px 26px color-mix(in srgb, var(--theme-deep) 15%, transparent);
+  --dialog-shadow: 0 20px 56px color-mix(in srgb, var(--theme-deep) 23%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme]:not([data-theme="classic"]) {
+    --canvas: color-mix(in srgb, var(--theme-deep) 62%, #101216);
+    --paper: var(--theme-deep);
+    --panel: color-mix(in srgb, var(--theme-deep) 82%, #101216);
+    --chrome: color-mix(in srgb, var(--theme-deep) 50%, #101216);
+    --edge: color-mix(in srgb, var(--theme-deep) 88%, var(--theme-base));
+    --control-edge: color-mix(in srgb, var(--theme-deep) 70%, var(--theme-base));
+    --hover: color-mix(in srgb, var(--theme-deep) 84%, var(--theme-accent-dark));
+    --subtle: color-mix(in srgb, #f8f6f2 76%, var(--theme-deep));
+    --ink: #f8f6f2;
+    --soft-ink: color-mix(in srgb, #f8f6f2 88%, var(--theme-deep));
+    --primary: var(--theme-accent-dark);
+    --primary-hover: color-mix(in srgb, var(--theme-accent-dark) 78%, white);
+    --tint: color-mix(in srgb, var(--theme-deep) 80%, var(--theme-accent-dark));
+    --action: var(--theme-button-dark);
+    --action-hover: color-mix(in srgb, var(--theme-button-dark) 92%, white);
+    --switch-off: #696973;
+    --overlay: color-mix(in srgb, var(--theme-deep) 24%, #08090bd1);
+    --popover-shadow: 0 8px 26px #08090b99;
+    --dialog-shadow: 0 20px 56px #08090bb3;
+  }
+}

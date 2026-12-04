@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { BODY_LIMIT, TITLE_LIMIT, defaults } from '../shared.ts';
+import { isThemeId } from '../themes.ts';
 import type { Backup, CaptureReminder, NewTask, Note, Settings, Snapshot, Task, TaskChange } from '../shared.ts';
 
 const visibleTask = '(tasks.noteId IS NULL OR EXISTS (SELECT 1 FROM notes WHERE notes.id = tasks.noteId AND notes.deletedAt IS NULL))';
@@ -45,7 +46,9 @@ export function validateSettings(input: unknown): Settings {
     typeof value.hidePreview !== 'boolean' || typeof value.autoLaunch !== 'boolean') throw new Error('偏好设置格式有误。');
   const closeBehavior = value.closeBehavior === undefined ? defaults.closeBehavior : value.closeBehavior;
   if (closeBehavior !== 'ask' && closeBehavior !== 'minimize' && closeBehavior !== 'quit') throw new Error('关闭窗口的设置格式有误。');
-  return { hotkey, morningHour, hidePreview: value.hidePreview, autoLaunch: value.autoLaunch, closeBehavior };
+  const theme = value.theme === undefined ? defaults.theme : value.theme;
+  if (!isThemeId(theme)) throw new Error('无法识别这个配色主题。');
+  return { hotkey, morningHour, hidePreview: value.hidePreview, autoLaunch: value.autoLaunch, closeBehavior, theme };
 }
 
 function validateBackup(input: unknown): Backup {
@@ -126,7 +129,9 @@ export class Store {
 
   settings(): Settings {
     const raw = this.value('settings');
-    return raw ? { ...defaults, ...JSON.parse(raw) } : { ...defaults };
+    const settings = { ...defaults, ...(raw ? JSON.parse(raw) : {}) };
+    if (!isThemeId(settings.theme)) settings.theme = defaults.theme;
+    return settings;
   }
 
   updateSettings(input: Settings): Settings {
