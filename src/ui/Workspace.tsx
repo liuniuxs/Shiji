@@ -5,6 +5,7 @@ import type { CloseAction, Note, OpenTarget, Runtime, Snapshot, Task } from '../
 import { api, AppLogo, Empty, formatShort, keys, message, noteExcerpt, WindowControls } from './common';
 import { CloseDialog } from './CloseDialog';
 import { NoteEditor } from './NoteEditor';
+import { NoteTrashButton, NoteTrashDialog } from './NoteTrashDialog';
 import { Settings } from './Settings';
 import { TaskView } from './Tasks';
 
@@ -24,6 +25,7 @@ export function Workspace() {
   const [view, setView] = useState<View>('inbox');
   const [selected, setSelected] = useState<string>();
   const [draft, setDraft] = useState<Note>();
+  const [trashTarget, setTrashTarget] = useState<Note>();
   const [focusTask, setFocusTask] = useState<{ id: string; sequence: number }>();
   const [query, setQuery] = useState('');
   const [now, setNow] = useState(Date.now);
@@ -137,11 +139,11 @@ export function Workspace() {
         <div className="note-list" aria-label="笔记列表">
           <div className="list-heading"><div><h1>{currentLabel}</h1><div>{visible.length} 条笔记</div></div>{view !== 'trash' && <button className="icon-button list-add" aria-label="新建速记" title="新建速记" onClick={startNote}><Plus size={19} /></button>}</div>
           <div className="list-scroll">
-            {visible.map((item) => <NoteCard key={item.id} note={item} taskCount={data.tasks.filter((task) => task.noteId === item.id && task.completedAt === null).length} active={item.id === note?.id} onSelect={() => { setDraft(undefined); setSelected(item.id); setFocusTask(undefined); }} />)}
+            {visible.map((item) => <NoteCard key={item.id} note={item} taskCount={data.tasks.filter((task) => task.noteId === item.id && task.completedAt === null).length} active={item.id === note?.id} onTrash={() => setTrashTarget(item)} onSelect={() => { setDraft(undefined); setSelected(item.id); setFocusTask(undefined); }} />)}
             {visible.length === 0 && <div className="list-empty">{matches ? '找不到匹配的笔记' : view === 'trash' ? '回收站是空的' : '笔记会显示在这里'}</div>}
           </div>
         </div>
-        {note ? <NoteEditor key={`${epoch}-${note.id}-${note.deletedAt ?? ''}`} note={note} newNote={note === selectedDraft} tasks={noteTasks} morning={data.settings.morningHour} focusTask={focusTask} openTask={openFromTask} flushRef={flushEditor} /> : <div className="blank-editor">
+        {note ? <NoteEditor key={`${epoch}-${note.id}-${note.deletedAt ?? ''}`} note={note} newNote={note === selectedDraft} tasks={noteTasks} morning={data.settings.morningHour} focusTask={focusTask} openTask={openFromTask} onTrash={() => setTrashTarget(note)} flushRef={flushEditor} /> : <div className="blank-editor">
           {matches ? <Empty icon={<Search size={29} />} title="找不到匹配的笔记"><p>试试笔记标题里的词，或原文中的一小段。</p></Empty> : view === 'trash' ? <Empty icon={<Archive size={29} />} title="回收站是空的" /> :
             <Empty icon={view === 'inbox' ? <StickyNote size={30} /> : <FileText size={29} />} title={view === 'inbox' ? '最近还没有速记' : '还没有笔记'}><p>记下临时想到的事，需要跟进时顺手设个提醒。</p><button className="primary" onClick={startNote}><Plus size={18} />记一条</button>
               {runtime.hotkeyActive && <div className="empty-shortcut"><kbd>{data.settings.hotkey.split('+').join(' + ')}</kbd> 可从其他应用打开笔记编辑器</div>}
@@ -150,15 +152,23 @@ export function Workspace() {
       </div> : view === 'today' ? <TaskView tasks={tasks} morning={data.settings.morningHour} focusId={focusTask?.id} openTask={openFromTask} /> :
         <Settings initial={data.settings} runtime={runtime} onRestored={() => { setEpoch((value) => value + 1); setSelected(undefined); setFocusTask(undefined); }} />}
     </main>
+    {trashTarget && <NoteTrashDialog note={trashTarget} onDismiss={() => setTrashTarget(undefined)} beforeTrash={async () => {
+      if (trashTarget.id === note?.id) await flushEditor.current?.();
+    }} />}
     {closePromptOpen && <CloseDialog busy={closing} onCancel={() => setClosePromptOpen(false)} onChoose={finishClose} />}
   </div>;
 }
 
-function NoteCard({ note, taskCount, active, onSelect }: { note: Note; taskCount: number; active: boolean; onSelect: () => void }) {
+function NoteCard({ note, taskCount, active, onSelect, onTrash }: {
+  note: Note; taskCount: number; active: boolean; onSelect: () => void; onTrash: () => void;
+}) {
   const preview = noteExcerpt(note);
-  return <button className={`note-card ${active ? 'active-note' : ''}`} aria-selected={active} role="option" onClick={onSelect}>
-    <span className="note-card-top"><b>{noteTitle(note)}</b><time dateTime={new Date(note.updatedAt).toISOString()}>{formatShort(note.updatedAt)}</time></span>
-    {preview && <span className="note-card-preview">{preview}</span>}
-    {!!taskCount && <span className="note-card-task"><Clock3 size={12} />{taskCount} 个待办</span>}
-  </button>;
+  return <div className={`note-list-row ${active ? 'active-note' : ''}`}>
+    <button className="note-card" aria-selected={active} role="option" onClick={onSelect}>
+      <span className="note-card-top"><b>{noteTitle(note)}</b><time dateTime={new Date(note.updatedAt).toISOString()}>{formatShort(note.updatedAt)}</time></span>
+      {preview && <span className="note-card-preview">{preview}</span>}
+      {!!taskCount && <span className="note-card-task"><Clock3 size={12} />{taskCount} 个待办</span>}
+    </button>
+    {note.deletedAt === null && <NoteTrashButton note={note} onClick={onTrash} />}
+  </div>;
 }

@@ -7,9 +7,9 @@ import { api, formatDate, keys, message, ReminderPicker, selectionOrLine } from 
 import { TaskRow } from './Tasks';
 import { VoiceCapture } from './VoiceCapture';
 
-export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask, flushRef }: {
+export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask, onTrash, flushRef }: {
   note: Note; newNote: boolean; tasks: Task[]; morning: number; focusTask?: { id: string; sequence: number }; openTask: (task: Task) => void;
-  flushRef: Ref<() => Promise<void>>;
+  onTrash: () => void; flushRef: Ref<() => Promise<void>>;
 }) {
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body);
@@ -18,7 +18,6 @@ export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask,
   const [status, setStatus] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const [confirmTrash, setConfirmTrash] = useState(false);
   const content = useRef({ title: note.title, body: note.body });
   const saved = useRef(content.current);
   const submitted = useRef(content.current);
@@ -127,8 +126,8 @@ export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask,
     } catch (error) { setStatus(message(error)); }
   }
 
-  async function trash(deleted: boolean) {
-    try { await flush(); await api.trash(note.id, deleted); setConfirmTrash(false); }
+  async function restoreNote() {
+    try { await api.trash(note.id, false); }
     catch (error) { setStatus(message(error)); }
   }
 
@@ -137,14 +136,12 @@ export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask,
   return <div className="editor-pane" onKeyDown={(event) => {
     if (!keys(event)) return;
     if ((event.metaKey || event.ctrlKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's')) { event.preventDefault(); void flush().catch(() => {}); }
-    if (event.key === 'Escape') { setPicker(undefined); setConfirmTrash(false); }
+    if (event.key === 'Escape') setPicker(undefined);
   }}>
     <div className="editor-top">
       <span className={saveFailed ? 'saved-label save-failed' : 'saved-label'}>{saveLabel === '已保存到本机' && <Check size={14} />}{saveLabel}</span>
-      {isTrashed ? <button className="outline compact" onClick={() => void trash(false)}><RotateCcw size={15} />恢复笔记</button> : !newNote && <div className="trash-anchor">
-        <button className="icon-button danger-hover" aria-label="移至回收站" title="移至回收站" aria-haspopup="dialog" aria-expanded={confirmTrash} onClick={() => setConfirmTrash(!confirmTrash)}><Trash2 size={17} /></button>
-        {confirmTrash && <div className="trash-pop" role="dialog" aria-label="移至回收站"><h2>移至回收站？</h2><p>关联提醒也会暂停。</p><button className="plain" onClick={() => setConfirmTrash(false)}>取消</button><button className="danger" onClick={() => void trash(true)}>移至回收站</button></div>}
-      </div>}
+      {isTrashed ? <button className="outline compact" onClick={() => void restoreNote()}><RotateCcw size={15} />恢复笔记</button> : !newNote &&
+        <button className="icon-button danger-hover" aria-label="移至回收站" title="移至回收站" aria-haspopup="dialog" onClick={onTrash}><Trash2 size={17} aria-hidden="true" /></button>}
     </div>
     <div className="editor-inner">
       <div className="note-date">{formatDate(note.createdAt)}</div>

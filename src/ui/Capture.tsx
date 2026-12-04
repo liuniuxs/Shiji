@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, Bell, Check, ChevronRight, CornerDownLeft, X } from 'lucide-react';
 import { appendVoiceText, BODY_LIMIT, defaults, noteTitle } from '../shared';
 import type { CaptureReminder, Note, OpenTarget, Selection, Snapshot } from '../shared';
+import { NoteTrashButton, NoteTrashDialog } from './NoteTrashDialog';
 import { VoiceCapture } from './VoiceCapture';
 import { api, AppLogo, formatDate, formatShort, keys, message, noteExcerpt, ReminderPicker, selectionOrLine, WindowControls } from './common';
 
@@ -23,6 +24,7 @@ export function Capture() {
   const [text, setText] = useState('');
   const [notes, setNotes] = useState<Note[]>([]);
   const [previewId, setPreviewId] = useState<string>();
+  const [trashTarget, setTrashTarget] = useState<Note>();
   const [morning, setMorning] = useState(defaults.morningHour);
   const [due, setDue] = useState<CaptureReminder>();
   const [picker, setPicker] = useState<Selection>();
@@ -38,6 +40,7 @@ export function Capture() {
   useEffect(() => {
     const focus = () => {
       setPreviewId(undefined);
+      setTrashTarget(undefined);
       if (ready.current) requestAnimationFrame(() => {
         editor.current?.focus();
         recentList.current?.scrollTo(0, 0);
@@ -145,6 +148,7 @@ export function Capture() {
                 <time dateTime={new Date(note.updatedAt).toISOString()}>{formatShort(note.updatedAt)}</time>
                 <ChevronRight size={14} aria-hidden="true" />
               </button>
+              <NoteTrashButton note={note} disabled={busy || voiceBusy} onClick={() => setTrashTarget(note)} />
             </li>;
           })}
         </ul>
@@ -177,5 +181,6 @@ export function Capture() {
         <button className="outline" onClick={() => void openMain({ noteId: preview.id })}><ArrowUpRight size={16} />在主窗口编辑</button>
       </div>
     </section>}
+    {trashTarget && <NoteTrashDialog note={trashTarget} onDismiss={() => setTrashTarget(undefined)} />}
   </div>;
 }
