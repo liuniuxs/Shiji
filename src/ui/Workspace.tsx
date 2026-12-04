@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, ArrowUpRight, Bell, ChevronRight, Circle, CircleHelp, Clock3, FileText, Inbox, PanelLeft, Plus, Search, Settings2, ShieldCheck, StickyNote, X } from 'lucide-react';
+import { Archive, ArrowUpRight, Bell, Circle, CircleHelp, Clock3, FileText, Inbox, Plus, Search, Settings2, ShieldCheck, StickyNote, X } from 'lucide-react';
 import { defaults, nextDay, noteTitle } from '../shared';
 import type { CloseAction, Note, OpenTarget, Runtime, Snapshot, Task } from '../shared';
-import { api, AppLogo, Empty, formatShort, keys, message, WindowControls } from './common';
+import { api, AppLogo, Empty, formatShort, keys, message, noteExcerpt, WindowControls } from './common';
 import { CloseDialog } from './CloseDialog';
 import { NoteEditor } from './NoteEditor';
 import { Settings } from './Settings';
@@ -115,7 +115,7 @@ export function Workspace() {
     if (key === 'n') { event.preventDefault(); startNote(); }
   }}>
     <aside className="sidebar">
-      <div className="brand drag"><AppLogo size={42} /><div><b>拾记</b><span>桌面速记</span></div></div>
+      <div className="brand drag"><AppLogo size={34} /><b>拾记</b></div>
       <button className="primary new-note" onClick={startNote}><Plus size={19} /> 记一条 <kbd>Ctrl N</kbd></button>
       <nav aria-label="主导航">
         {sections.slice(0, -1).map((section) => <button key={section.id} className={`nav-button ${view === section.id && !matches ? 'selected' : ''}`} aria-current={view === section.id && !matches ? 'page' : undefined} onClick={() => navigate(section.id)}>
@@ -127,7 +127,7 @@ export function Workspace() {
       </div>
     </aside>
     <main className="main-area">
-      <div className="topbar drag"><div className="breadcrumbs"><PanelLeft size={15} /><ChevronRight size={13} /><span>{currentLabel}</span></div>
+      <div className="topbar drag">
         <div className="topbar-right"><div className="global-search"><Search size={16} /><input aria-label="搜索笔记" ref={search} value={query} placeholder="搜索笔记" onChange={(event) => { setQuery(event.currentTarget.value); setFocusTask(undefined); }} onKeyDown={(event) => { if (event.key === 'Escape') { setQuery(''); search.current?.blur(); } }} />
           {query ? <button aria-label="清除搜索" onClick={() => { setQuery(''); search.current?.focus(); }}><X size={14} /></button> : <kbd>Ctrl K</kbd>}</div><WindowControls /></div>
       </div>
@@ -155,11 +155,10 @@ export function Workspace() {
 }
 
 function NoteCard({ note, taskCount, active, onSelect }: { note: Note; taskCount: number; active: boolean; onSelect: () => void }) {
-  const lines = note.body.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const preview = lines.slice(note.title.trim() ? 0 : 1).join(' ') || lines[0] || '空白笔记';
+  const preview = noteExcerpt(note);
   return <button className={`note-card ${active ? 'active-note' : ''}`} aria-selected={active} role="option" onClick={onSelect}>
-    <span className="note-card-top"><b>{noteTitle(note)}</b><small>{formatShort(note.updatedAt)}</small></span>
-    <span className="note-card-preview">{preview}</span>
+    <span className="note-card-top"><b>{noteTitle(note)}</b><time dateTime={new Date(note.updatedAt).toISOString()}>{formatShort(note.updatedAt)}</time></span>
+    {preview && <span className="note-card-preview">{preview}</span>}
     {!!taskCount && <span className="note-card-task"><Clock3 size={12} />{taskCount} 个待办</span>}
   </button>;
 }

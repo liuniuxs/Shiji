@@ -30,7 +30,7 @@ export function Settings({ initial, runtime, onRestored }: { initial: Preference
     <section className="settings-card"><h2><Keyboard size={19} />速记与窗口</h2>
       <label className="setting-row"><span><strong>全局速记快捷键</strong><small>{runtime.hotkeyActive ? '在其他应用中也能打开主窗口并开始记录。' : '快捷键当前不可用，可改键或从托盘打开。'}</small></span>
         <input aria-label="全局速记快捷键" value={value.hotkey} maxLength={50} onChange={(event) => setValue({ ...value, hotkey: event.currentTarget.value })} placeholder="Ctrl+Alt+N" /></label>
-      <label className="setting-row"><span><strong>登录 Windows 后启动</strong><small>在后台启动并检查到期事项。</small></span><input type="checkbox" className="switch" checked={value.autoLaunch} onChange={(event) => setValue({ ...value, autoLaunch: event.currentTarget.checked })} /></label>
+      <label className="setting-row"><span><strong>登录 Windows 后启动</strong><small>登录后自动打开悬浮球，并在后台检查到期事项。</small></span><input type="checkbox" className="switch" checked={value.autoLaunch} onChange={(event) => setValue({ ...value, autoLaunch: event.currentTarget.checked })} /></label>
       <label className="setting-row"><span><strong>关闭主窗口时</strong><small>收起后继续在后台提醒，完全退出后暂停提醒。</small></span>
         <select aria-label="关闭主窗口时" value={value.closeBehavior} onChange={(event) => setValue({ ...value, closeBehavior: event.currentTarget.value as CloseBehavior })}>
           <option value="ask">每次询问</option><option value="minimize">最小化到悬浮球</option><option value="quit">退出拾记</option>

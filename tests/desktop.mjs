@@ -25,6 +25,7 @@ async function eventually(fn, label, timeout = 12_000) {
 
 async function start() {
   app = await _electron.launch({ executablePath, args: executablePath ? [] : [root], env: electronEnv, cwd: root, timeout: 35_000 });
+  await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'light'; });
   return eventually(() => app.windows().find((window) => window.url().endsWith('#main')), 'main window loaded');
 }
 
@@ -43,6 +44,9 @@ try {
   const isVisible = (kind) => app.evaluate(({ BrowserWindow }, kind) => BrowserWindow.getAllWindows().some((window) => window.webContents.getURL().endsWith(`#${kind}`) && window.isVisible()), kind);
   const snapshot = () => main.evaluate(() => window.desktop.snapshot());
   await main.getByRole('heading', { name: '最近还没有速记' }).waitFor();
+  const emptyCapture = await eventually(() => app.windows().find((window) => window.url().endsWith('#capture')), 'empty capture window ready');
+  await emptyCapture.locator('#capture-body:enabled').waitFor();
+  assert.equal(await emptyCapture.getByRole('region', { name: '最近记录' }).count(), 0);
   const closeDialog = () => main.getByRole('dialog', { name: '关闭拾记' });
   const closeMain = () => main.getByRole('button', { name: '关闭拾记', exact: true }).click({ timeout: 5000 });
   const nativeClose = () => app.evaluate(({ BrowserWindow }) => {
@@ -105,6 +109,7 @@ try {
 
   await body.evaluate((el) => el.setSelectionRange(el.value.lastIndexOf('明早'), el.value.length));
   await main.getByRole('button', { name: '设提醒' }).click();
+  if (shots) await main.screenshot({ path: join(shots, '拾记-提醒选择器.png') });
   await main.getByRole('button', { name: /明天早上/ }).click();
   const first = await eventually(async () => (await snapshot()).tasks[0], 'inline reminder saved');
   assert.equal(first.quote, '明早发新版报价');
@@ -119,6 +124,18 @@ try {
   await title.fill('客户报价跟进');
   await body.fill(`${initialBody}\n请抄送采购`);
   await main.getByRole('button', { name: '设置', exact: true }).click();
+  const themedWindows = [main, emptyCapture];
+  await Promise.all(themedWindows.map((window) => window.emulateMedia({ colorScheme: null })));
+  const expectScheme = (scheme) => Promise.all(themedWindows.map((window) => eventually(() => window.evaluate((expected) => getComputedStyle(document.documentElement).colorScheme === expected, scheme), `renderer follows ${scheme} system appearance`)));
+  await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark'; });
+  try {
+    await expectScheme('dark');
+    if (shots) await main.screenshot({ path: join(shots, '拾记-深色设置.png') });
+  } finally {
+    await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'light'; });
+  }
+  await expectScheme('light');
+  console.log('PASS main and quick capture follow Electron system appearance changes');
   const changed = await eventually(async () => (await snapshot()).notes.find((note) => note.id === saved.id && note.title === '客户报价跟进' && note.body.endsWith('请抄送采购')), 'latest edit saved after leaving the editor');
   assert.equal(changed.id, saved.id);
   await main.getByRole('button', { name: /全部笔记/ }).click();
@@ -141,6 +158,7 @@ try {
   console.log('PASS autosave, normalized search, multiple reminders and source selection');
 
   await main.getByRole('button', { name: '今日待办' }).click();
+  if (shots) await main.screenshot({ path: join(shots, '拾记-今日待办.png') });
   await main.getByRole('button', { name: '新建待办' }).click();
   await main.getByRole('textbox', { name: '待办内容' }).fill('回拨客户电话');
   await main.getByRole('button', { name: '提醒时间' }).click();
@@ -156,11 +174,13 @@ try {
 
   await main.getByRole('button', { name: /全部笔记/ }).click();
   await main.getByRole('button', { name: '移至回收站' }).click();
+  if (shots) await main.screenshot({ path: join(shots, '拾记-移至回收站.png') });
   await main.getByRole('dialog', { name: '移至回收站' }).getByRole('button', { name: '移至回收站' }).click();
   await main.getByRole('button', { name: /回收站/ }).click();
   await main.getByRole('button', { name: '恢复笔记' }).click();
   await eventually(async () => (await snapshot()).notes[0].deletedAt === null, 'note restored');
   await main.getByRole('button', { name: '设置', exact: true }).click();
+  if (shots) await main.screenshot({ path: join(shots, '拾记-设置.png') });
   const about = main.getByRole('region', { name: '关于拾记' });
   await about.waitFor({ timeout: 5_000 });
   await about.getByText('liuniuxs@163.com', { exact: true }).waitFor();
@@ -237,6 +257,19 @@ try {
     await main.getByRole('button', { name: /全部笔记/ }).click();
     await main.getByRole('option', { name: /客户报价跟进/ }).click();
     await main.screenshot({ path: join(shots, '拾记-主界面.png') });
+    const mainWindow = await app.browserWindow(main);
+    const original = await mainWindow.evaluate((window) => window.getSize());
+    try {
+      const minimum = await mainWindow.evaluate((window) => {
+        const [width, height] = window.getMinimumSize();
+        window.setSize(width, height);
+        return [width, height];
+      });
+      await eventually(() => main.evaluate(([width, height]) => Math.abs(innerWidth - width) <= 2 && Math.abs(innerHeight - height) <= 2, minimum), 'minimum main window size reached');
+      await main.screenshot({ path: join(shots, '拾记-最小主窗口.png') });
+    } finally {
+      await mainWindow.evaluate((window, [width, height]) => window.setSize(width, height), original);
+    }
   }
 
   await app.close(); app = undefined;
@@ -366,11 +399,82 @@ try {
     await mkdir(shots, { recursive: true });
     await floating.screenshot({ path: join(shots, '拾记-悬浮球.png'), omitBackground: true });
   }
+  const recentBodies = [
+    '更早的记录\n这条应被排除',
+    '速记预览一\n第一条的摘要',
+    '速记预览二\n第二条的摘要',
+    '速记预览三\n第一段\n\n' + '很长的一行 '.repeat(140) + '\n结尾',
+    '速记预览四\n第四条的摘要',
+    '删除的速记\n这条应被排除',
+  ];
+  await main.evaluate(async (bodies) => {
+    for (const body of bodies) {
+      const note = await window.desktop.capture(body);
+      if (body === bodies.at(-1)) await window.desktop.trash(note.id, true);
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+  }, recentBodies);
   await ball.click();
   await eventually(() => isVisible('capture'), 'capture opened by floating button');
   await eventually(() => text.evaluate((el) => document.activeElement === el), 'floating capture focused');
   await eventually(async () => !(await isVisible('floating')), 'ball hidden while writing');
+  const recent = quick.getByRole('region', { name: '最近记录' });
+  const rows = recent.getByRole('listitem');
+  await recent.waitFor({ timeout: 5000 });
+  assert.deepEqual(await rows.locator('strong').allTextContents(), ['速记预览四', '速记预览三', '速记预览二', '速记预览一']);
+  assert.equal(await rows.first().getByText('第四条的摘要', { exact: true }).count(), 1);
+  assert.match(await rows.first().locator('time').innerText(), /\S/);
   await text.fill('悬浮球速记测试');
+  await recent.getByRole('button', { name: /速记预览三/ }).click();
+  const preview = quick.getByRole('region', { name: '速记预览三' });
+  await preview.waitFor();
+  assert.equal(await preview.getByRole('heading', { name: '速记预览三' }).count(), 1);
+  assert.equal(await preview.locator('p').textContent(), recentBodies[3].slice('速记预览三\n'.length));
+  assert.equal(await text.isVisible(), false);
+  await quick.keyboard.press('Control+Enter');
+  assert.equal(await quick.evaluate(() => window.desktop.draft()), '悬浮球速记测试');
+  assert.equal(await isVisible('capture'), true);
+  if (shots) await quick.screenshot({ path: join(shots, '拾记-小窗预览.png') });
+  const previewScroller = preview.locator('.capture-preview-body');
+  assert.ok(await previewScroller.evaluate((element) => element.scrollHeight > element.clientHeight), 'long preview scrolls independently of its footer');
+  await quick.keyboard.press('End');
+  await eventually(() => previewScroller.evaluate((element) => element.scrollTop > 0), 'the preview is keyboard-scrollable');
+  await quick.keyboard.press('Escape');
+  await eventually(() => text.evaluate((el) => document.activeElement === el), 'Escape from preview restores the editor focus');
+  assert.equal(await text.inputValue(), '悬浮球速记测试');
+  const captureSize = await app.browserWindow(quick);
+  const originalSize = await captureSize.evaluate((window) => window.getSize());
+  const minimumSize = await captureSize.evaluate((window) => {
+    const [width, height] = window.getMinimumSize();
+    window.setSize(width, height);
+    return [width, height];
+  });
+  try {
+    await eventually(() => quick.evaluate(([width, height]) => Math.abs(innerWidth - width) <= 2 && Math.abs(innerHeight - height) <= 2, minimumSize), 'minimum capture size reached');
+    await recent.getByRole('list').evaluate((list) => list.scrollTo(0, 0));
+    if (shots) await quick.screenshot({ path: join(shots, '拾记-最小速记窗.png') });
+    await recent.getByRole('button', { name: /速记预览一/ }).click();
+    await quick.getByRole('button', { name: '返回速记' }).click();
+    await eventually(() => text.evaluate((el) => document.activeElement === el), 'back button restores editor focus');
+    assert.equal(await text.inputValue(), '悬浮球速记测试');
+    await quick.getByRole('button', { name: '提醒', exact: true }).click();
+    const reminder = quick.getByRole('dialog', { name: '设置提醒时间' });
+    await reminder.getByRole('button', { name: '自定义时间' }).click();
+    const reminderFits = await reminder.evaluate((element) => {
+      const { left, top, right, bottom } = element.getBoundingClientRect();
+      return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
+    });
+    assert.ok(reminderFits, 'custom reminder popover fits the minimum capture window');
+    if (shots) await quick.screenshot({ path: join(shots, '拾记-小窗提醒.png') });
+    await reminder.getByRole('button', { name: '取消设置提醒' }).click();
+    const saveBounds = await quick.getByRole('button', { name: /保存/ }).evaluate((element) => {
+      const { right, bottom } = element.getBoundingClientRect();
+      return { right, bottom, width: innerWidth, height: innerHeight };
+    });
+    assert.ok(saveBounds.right <= saveBounds.width && saveBounds.bottom <= saveBounds.height, `save remains in the viewport at minimum size ${JSON.stringify(saveBounds)}`);
+  } finally {
+    await captureSize.evaluate((window, [width, height]) => window.setSize(width, height), originalSize);
+  }
   await text.press('Escape');
   await eventually(() => isVisible('floating'), 'ball returns after dismissing capture');
   assert.deepEqual(await floatingBounds(), releasedBounds);
@@ -406,6 +510,26 @@ try {
   await quick.getByRole('button', { name: '打开拾记' }).click();
   await eventually(async () => await isVisible('main') && !(await isVisible('capture')) && !(await isVisible('floating')), 'reopening a hidden main window hides the ball');
   console.log('PASS floating capture on minimize and close to tray, editor focus, drafts, saving, and main window return');
+
+  await main.getByRole('button', { name: '设置', exact: true }).click();
+  await main.getByRole('button', { name: '最小化' }).click();
+  await eventually(() => isVisible('floating'), 'ball visible before testing preview navigation');
+  await ball.click();
+  await recent.getByRole('button', { name: /悬浮球速记测试/ }).waitFor();
+  assert.match(await rows.first().innerText(), /悬浮球速记测试/);
+  assert.equal(await rows.first().getByText('悬浮球速记测试', { exact: true }).count(), 1);
+  await recent.getByRole('button', { name: /速记预览三/ }).click();
+  await quick.getByRole('button', { name: '在主窗口编辑' }).click();
+  await eventually(async () => await isVisible('main') && !await isVisible('capture'), 'preview returns to the main window');
+  await main.getByRole('option', { name: /速记预览三/, selected: true }).waitFor();
+  assert.equal(await main.getByRole('textbox', { name: '笔记正文' }).inputValue(), recentBodies[3]);
+  await main.getByRole('button', { name: '设置', exact: true }).click();
+  await main.getByRole('button', { name: '最小化' }).click();
+  await eventually(() => isVisible('floating'), 'ball visible before opening all notes');
+  await ball.click();
+  await recent.getByRole('button', { name: '全部笔记' }).click();
+  await eventually(async () => await isVisible('main') && !await isVisible('capture') && await main.getByRole('button', { name: /全部笔记/ }).getAttribute('aria-current') === 'page', 'all notes opens the notes page');
+  console.log('PASS four latest active notes, full preview, shortcut isolation, draft focus, and navigation to the main window');
 
   await main.getByRole('button', { name: '设置', exact: true }).click();
   const selectedPage = main.getByRole('button', { name: '设置', exact: true });

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CloseAction } from '../shared';
+import { AppLogo } from './common';
 
 export function CloseDialog({ busy, onCancel, onChoose }: {
   busy: boolean;
@@ -21,6 +22,7 @@ export function CloseDialog({ busy, onCancel, onChoose }: {
     event.preventDefault();
     if (!busy) onCancel();
   }}>
+    <AppLogo size={36} />
     <h2 id="close-title">关闭拾记</h2>
     <p id="close-detail">最小化后可从悬浮球速记，任务提醒继续运行。退出后会暂停提醒，下次打开时检查到期任务。</p>
     <label className="close-remember"><input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.currentTarget.checked)} />记住我的选择</label>

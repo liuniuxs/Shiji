@@ -26,7 +26,7 @@ export function TaskRow({ task, morning, onOpen, linkedView }: { task: Task; mor
       {done ? <button className="icon-button" aria-label="重开待办" title="重开待办" disabled={busy} onClick={() => void change({ kind: 'reopen' })}><RotateCcw size={15} /></button> : <>
         <button className="icon-button" aria-label={`稍后 10 分钟 ${task.title}`} title="稍后 10 分钟" disabled={busy} onClick={() => void change({ kind: 'schedule', dueAt: Date.now() + SNOOZE_MS })}><Clock3 size={16} /></button>
         <div className="picker-anchor task-picker-anchor">
-          <button className="icon-button" aria-label={`改期 ${task.title}`} title="改期" onClick={() => setPicker(!picker)}><CalendarDays size={16} /></button>
+          <button className="icon-button" aria-label={`改期 ${task.title}`} title="改期" aria-haspopup="dialog" aria-expanded={picker} onClick={() => setPicker(!picker)}><CalendarDays size={16} /></button>
           {picker && <ReminderPicker morningHour={morning} initial={task.dueAt} onCancel={() => setPicker(false)} onChoose={(dueAt) => void change({ kind: 'schedule', dueAt })} />}
         </div>
       </>}
@@ -60,14 +60,14 @@ export function TaskView({ tasks, morning, openTask, focusId }: { tasks: Task[];
   </div>);
   return <div className="full-view"><div className="view-width">
     <header className="view-heading"><div><div className="view-kicker"><CalendarDays size={16} /> {new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(now)}</div><h1>今日待办</h1></div>
-      <button className="primary" onClick={() => { setAdding(!adding); setPicker(false); }}><Plus size={18} />新建待办</button></header>
+      <button className="primary" aria-expanded={adding} onClick={() => { setAdding(!adding); setPicker(false); }}><Plus size={18} />新建待办</button></header>
     {adding && <div className="task-compose" onKeyDown={(event) => {
       if (!keys(event)) return;
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) void save();
       if (event.key === 'Escape') { setAdding(false); setPicker(false); }
     }}>
       <input autoFocus aria-label="待办内容" placeholder="需要做什么？" value={title} maxLength={TITLE_LIMIT} onChange={(event) => setTitle(event.currentTarget.value)} />
-      <div className="picker-anchor note-picker-anchor"><button className="outline" onClick={() => setPicker(!picker)}><Bell size={16} />{due ? formatDate(due) : '提醒时间'}</button>
+      <div className="picker-anchor note-picker-anchor"><button className="outline" aria-haspopup="dialog" aria-expanded={picker} onClick={() => setPicker(!picker)}><Bell size={16} />{due ? formatDate(due) : '提醒时间'}</button>
         {picker && <ReminderPicker morningHour={morning} onCancel={() => setPicker(false)} onChoose={(date) => { setDue(date); setPicker(false); }} />}</div>
       <button className="primary" onClick={() => void save()} disabled={!title.trim() || !due || busy}>保存待办</button>
       {error && <div className="form-error" role="alert">{error}</div>}

@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Bell, CalendarClock, ChevronDown, Clock3, Minus, Square, Sun, X } from 'lucide-react';
-import { nextDay, startOfDay } from '../shared';
-import type { Selection } from '../shared';
+import { nextDay, noteTitle, startOfDay } from '../shared';
+import type { Note, Selection } from '../shared';
 import logo from '../../assets/icon.png';
 
 export const api = window.desktop;
@@ -36,6 +36,12 @@ export function formatShort(time: number) {
   const now = Date.now();
   if (time >= startOfDay(now) && time < nextDay(now)) return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(time);
   return new Intl.DateTimeFormat('zh-CN', { year: new Date(time).getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric', month: 'numeric', day: 'numeric' }).format(time);
+}
+
+export function noteExcerpt(note: Pick<Note, 'title' | 'body'>) {
+  const lines = note.body.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const excerpt = lines.slice(note.title.trim() ? 0 : 1).join(' ') || lines[0];
+  return excerpt === noteTitle(note) ? undefined : excerpt;
 }
 
 export function selectionOrLine(input: HTMLTextAreaElement | null, body: string): Selection | null {

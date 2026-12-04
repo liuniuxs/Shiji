@@ -140,10 +140,10 @@ export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask,
     if (event.key === 'Escape') { setPicker(undefined); setConfirmTrash(false); }
   }}>
     <div className="editor-top">
-      <span className="saved-label">{saveLabel === '已保存到本机' && <Check size={14} />}{saveLabel}</span>
+      <span className={saveFailed ? 'saved-label save-failed' : 'saved-label'}>{saveLabel === '已保存到本机' && <Check size={14} />}{saveLabel}</span>
       {isTrashed ? <button className="outline compact" onClick={() => void trash(false)}><RotateCcw size={15} />恢复笔记</button> : !newNote && <div className="trash-anchor">
-        <button className="icon-button danger-hover" aria-label="移至回收站" title="移至回收站" onClick={() => setConfirmTrash(!confirmTrash)}><Trash2 size={17} /></button>
-        {confirmTrash && <div className="trash-pop" role="dialog" aria-label="移至回收站"><p>将这条笔记移至回收站？关联提醒也会暂停。</p><button className="plain" onClick={() => setConfirmTrash(false)}>取消</button><button className="danger" onClick={() => void trash(true)}>移至回收站</button></div>}
+        <button className="icon-button danger-hover" aria-label="移至回收站" title="移至回收站" aria-haspopup="dialog" aria-expanded={confirmTrash} onClick={() => setConfirmTrash(!confirmTrash)}><Trash2 size={17} /></button>
+        {confirmTrash && <div className="trash-pop" role="dialog" aria-label="移至回收站"><h2>移至回收站？</h2><p>关联提醒也会暂停。</p><button className="plain" onClick={() => setConfirmTrash(false)}>取消</button><button className="danger" onClick={() => void trash(true)}>移至回收站</button></div>}
       </div>}
     </div>
     <div className="editor-inner">
@@ -166,7 +166,7 @@ export function NoteEditor({ note, newNote, tasks, morning, focusTask, openTask,
             {preview ? <PencilLine size={15} /> : <Eye size={15} />}{preview ? '编辑' : '预览'}</button>
         </div>
         <div className="picker-anchor note-picker-anchor">
-          <button className="outline compact" disabled={!body.trim() || preview} onMouseDown={(event) => event.preventDefault()} onClick={() => {
+          <button className="outline compact" aria-haspopup="dialog" aria-expanded={!!picker} disabled={!body.trim() || preview} onMouseDown={(event) => event.preventDefault()} onClick={() => {
             const selection = selectionOrLine(editor.current, body); if (selection) setPicker(picker ? undefined : selection);
           }}><Bell size={15} />设提醒</button>
           {picker && <ReminderPicker morningHour={morning} onCancel={() => setPicker(undefined)} onChoose={(date) => void addReminder(date)} />}

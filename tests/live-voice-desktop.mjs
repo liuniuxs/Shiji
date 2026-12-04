@@ -10,6 +10,7 @@ import { WebSocketServer } from 'ws';
 const root = resolve(import.meta.dirname, '..');
 const profile = await mkdtemp(join(tmpdir(), '拾记-实时语音-'));
 const executablePath = process.env.SHIJI_TEST_EXE;
+const shots = process.env.SHIJI_SCREENSHOTS;
 const key = 'sk-local-desktop-test';
 const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 let app;
@@ -113,9 +114,22 @@ try {
   const ball = await page('floating');
   await ball.getByRole('button', { name: '打开速记' }).click();
   const capture = await page('capture');
+  const captureWindow = await app.browserWindow(capture);
+  const minimum = await captureWindow.evaluate((window) => {
+    const [width, height] = window.getMinimumSize();
+    window.setSize(width, height);
+    return [width, height];
+  });
+  await eventually(() => capture.evaluate(([width, height]) => Math.abs(innerWidth - width) <= 2 && Math.abs(innerHeight - height) <= 2, minimum), 'minimum capture size reached');
   const draft = capture.getByRole('textbox', { name: '记下一点什么' });
   await draft.fill('已有草稿。');
   const second = await record(capture, 1);
+  const captionsFit = await capture.locator('.live-voice-panel').evaluate((element) => {
+    const { left, top, right, bottom } = element.getBoundingClientRect();
+    return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
+  });
+  assert.ok(captionsFit, 'live captions fit inside the minimum capture window');
+  if (shots) await capture.screenshot({ path: join(shots, '拾记-实时语音.png') });
   second.result('浮窗已定稿。', true);
   await eventually(async () => await capture.evaluate(() => window.desktop.draft()) === '已有草稿。\n浮窗已定稿。', 'floating draft saved during recording');
   await stop(capture).click();

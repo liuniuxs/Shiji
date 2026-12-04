@@ -1,7 +1,7 @@
 {
   "name": "shiji-desktop",
   "productName": "Shiji",
-  "version": "0.1.12",
+  "version": "0.1.16",
   "private": true,
   "description": "Shiji is a local-first desktop scratchpad and task reminder.",
   "author": "Shiji",

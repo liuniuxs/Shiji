@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, screen, session, shell, Tray } from 'electron';
 import type { Display, IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, Point, SaveDialogOptions } from 'electron';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -15,6 +15,8 @@ import { appUserModelId, parseReminderUri, scheme, toastXml } from './notificati
 
 const testProfile = process.env.SHIJI_TEST_PROFILE;
 const testNative = process.env.SHIJI_TEST_NATIVE === '1';
+const testLogin = process.env.SHIJI_TEST_LOGIN === '1';
+const loginLaunchArg = '--background';
 if (testProfile) app.setPath('userData', resolve(testProfile));
 app.setAppUserModelId(appUserModelId);
 app.setName('拾记');
@@ -68,10 +70,10 @@ function runtimeChanged() { emit(channels.runtimeChanged, { ...runtime }); }
 function makeWindow(kind: 'main' | 'capture') {
   const small = kind === 'capture';
   const window = new BrowserWindow({
-    width: small ? 590 : 1180, height: small ? 410 : 760,
+    width: small ? 590 : 1180, height: small ? 450 : 760,
     minWidth: small ? 440 : 930, minHeight: small ? 350 : 620,
     show: false, frame: false, autoHideMenuBar: true, skipTaskbar: small, alwaysOnTop: small,
-    backgroundColor: small ? '#ffffff' : '#f7f8fc', icon: asset('icon.ico'),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#24212d' : '#ffffff', icon: asset('icon.ico'),
     title: small ? '速记 · 拾记' : '拾记',
     webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
@@ -270,12 +272,39 @@ function registerInstalledIcon() {
 }
 
 function loginOptions() {
-  return { path: installedExe(), args: ['--background'] };
+  if (process.platform !== 'win32' || !app.isPackaged || (testProfile && !testLogin)) return;
+  const launcher = installedExe();
+  const squirrelInstalled = existsSync(launcher) && existsSync(join(dirname(launcher), 'Update.exe'));
+  return {
+    name: testProfile ? `${appUserModelId}.${basename(testProfile)}` : appUserModelId,
+    path: squirrelInstalled ? launcher : process.execPath,
+    // Electron omits switches from launchItems.args unless they follow the argument separator.
+    args: ['--', loginLaunchArg],
+  };
 }
 
-function applyLogin(settings: Settings) {
-  if (testProfile || process.platform !== 'win32' || !app.isPackaged) return;
-  app.setLoginItemSettings({ ...loginOptions(), openAtLogin: settings.autoLaunch });
+function findLoginItem(options: NonNullable<ReturnType<typeof loginOptions>>) {
+  return app.getLoginItemSettings(options).launchItems.find((item) => item.scope === 'user' && item.name === options.name);
+}
+
+function setLoginEnabled(enabled: boolean, approved = enabled) {
+  const options = loginOptions();
+  if (!options) return;
+  app.setLoginItemSettings({ ...options, openAtLogin: enabled, enabled: approved });
+  const item = findLoginItem(options);
+  if (enabled ? item?.enabled !== approved || item.args.length !== 1 || item.args[0] !== loginLaunchArg : item) {
+    throw new Error('无法更新 Windows 启动项，请在 Windows 设置中检查拾记的启动权限。');
+  }
+}
+
+function repairLoginItem() {
+  if (!store.settings().autoLaunch) return;
+  const options = loginOptions();
+  if (!options) return;
+  // Preserve a matching entry disabled by the user in Windows Startup settings.
+  const item = findLoginItem(options);
+  if (item?.args.length === 1 && item.args[0] === loginLaunchArg) return;
+  try { setLoginEnabled(true, item?.enabled); } catch (error) { console.error('无法修复开机启动选项', error); }
 }
 
 function windowFor(event: IpcMainInvokeEvent | IpcMainEvent) {
@@ -546,7 +575,11 @@ function setupIPC() {
     }
   });
   handle(channels.ready, (window) => {
-    if (window === main) { mainReady = true; reveal(window); deliverTarget(); }
+    if (window === main) {
+      mainReady = true;
+      if (!floatingMode) reveal(window);
+      deliverTarget();
+    }
     if (window === capture) { captureReady = true; revealCapture(); }
   });
   handle(channels.snapshot, () => store.snapshot());
@@ -589,8 +622,17 @@ function setupIPC() {
     const settings = validateSettings(input);
     const previous = store.settings();
     applyHotkey(settings.hotkey, true);
-    try { applyLogin(settings); store.updateSettings(settings); }
-    catch (error) { applyHotkey(previous.hotkey, false); applyLogin(previous); throw error; }
+    const loginChanged = settings.autoLaunch !== previous.autoLaunch;
+    try {
+      if (loginChanged) setLoginEnabled(settings.autoLaunch);
+      store.updateSettings(settings);
+    } catch (error) {
+      applyHotkey(previous.hotkey, false);
+      if (loginChanged) {
+        try { setLoginEnabled(previous.autoLaunch); } catch (rollbackError) { console.error('无法还原开机启动选项', rollbackError); }
+      }
+      throw error;
+    }
     broadcast(); runtimeChanged();
     return settings;
   });
@@ -616,7 +658,7 @@ function setupIPC() {
     for (const id of recentNotifications.keys()) closeToast(id);
     const settings = store.settings();
     applyHotkey(settings.hotkey, false);
-    try { applyLogin(settings); } catch (error) { console.error('无法恢复开机启动选项', error); }
+    try { setLoginEnabled(settings.autoLaunch); } catch (error) { console.error('无法恢复开机启动选项', error); }
     emit(channels.draftRestored, store.draft());
     broadcast(); runtimeChanged(); checkReminders();
     return true;
@@ -684,8 +726,14 @@ function setupTray() {
 }
 
 const earlyArgs: string[][] = [];
-function handleLaunch(args: string[]) {
-  if (!applyReminderLaunch(args) && !args.includes('--background')) showMain();
+function handleLaunch(args: string[], atStartup = false) {
+  if (applyReminderLaunch(args)) return;
+  if (!args.includes(loginLaunchArg)) {
+    showMain();
+  } else if (atStartup) {
+    main = makeWindow('main');
+    enterFloatingMode();
+  }
 }
 if (process.argv.includes('--squirrel-install') || process.argv.includes('--squirrel-updated')) registerInstalledIcon();
 // Squirrel invokes the installed executable for shortcut installation and removal.
@@ -731,12 +779,13 @@ else {
     setupIPC();
     registerLiveVoice();
     applyHotkey(store.settings().hotkey, false);
+    repairLoginItem();
     setupTray();
     screen.on('display-added', updateFloating);
     screen.on('display-removed', updateFloating);
     screen.on('display-metrics-changed', updateFloating);
     capture = makeWindow('capture');
-    handleLaunch(process.argv);
+    handleLaunch(process.argv, true);
     for (const args of earlyArgs.splice(0)) handleLaunch(args);
     checkReminders();
     dueTimer = setInterval(checkReminders, 2_000);
